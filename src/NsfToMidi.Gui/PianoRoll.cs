@@ -36,7 +36,10 @@ public sealed class PianoRoll : Control
     public Func<string, IBrush>? ColorOf { get => GetValue(ColorOfProperty); set => SetValue(ColorOfProperty, value); }
     public IReadOnlySet<string>? Hidden { get => GetValue(HiddenProperty); set => SetValue(HiddenProperty, value); }
 
-    private double Duration => Analysis == null ? 10 : Analysis.Log.Frames / Analysis.Log.FrameRate;
+    // What the MIDI covers, and the score if it runs a little past that.
+    private double Duration => Analysis is not { } a ? 10
+        : Math.Min(a.Log.Frames / a.Log.FrameRate, Math.Max(a.MidiEnd,
+            a.Sheet.EndUnit is int eu ? a.Sheet.Grid.OriginSeconds + eu * a.Sheet.Grid.UnitSeconds : 0));
     private static double RollHeight => (HighKey - LowKey + 1) * KeyHeight;
 
     protected override Size MeasureOverride(Size availableSize) =>
@@ -56,6 +59,25 @@ public sealed class PianoRoll : Control
         var grid = a.Sheet.Grid;
         var text = new SolidColorBrush(Color.FromArgb(160, 128, 128, 128));
 
+        // The loop as the score writes it (between repeat signs), and where the score stops.
+        double UnitX(int u) => X(grid.OriginSeconds + u * grid.UnitSeconds);
+        var q = a.Sheet;
+        if (q.RepeatStartUnit is int rs && q.RepeatEndUnit is int re)
+        {
+            var loopBrush = new SolidColorBrush(Color.FromArgb(28, 242, 142, 43));
+            ctx.FillRectangle(loopBrush, new Rect(UnitX(rs), Pad, UnitX(re) - UnitX(rs), RollHeight + DrumStrip));
+            var repeatPen = new Pen(new SolidColorBrush(Color.FromArgb(200, 242, 142, 43)), 2);
+            ctx.DrawLine(repeatPen, new Point(UnitX(rs), Pad), new Point(UnitX(rs), rollBottom + DrumStrip));
+            ctx.DrawLine(repeatPen, new Point(UnitX(re), Pad), new Point(UnitX(re), rollBottom + DrumStrip));
+            ctx.DrawText(Label("loop (repeat signs)", text), new Point(UnitX(rs) + 4, Pad + 2));
+        }
+        if (q.EndUnit is int eu && UnitX(eu) < X(Duration))
+        {
+            var after = new SolidColorBrush(Color.FromArgb(40, 128, 128, 128));
+            ctx.FillRectangle(after, new Rect(UnitX(eu), Pad, X(Duration) - UnitX(eu), RollHeight + DrumStrip));
+            ctx.DrawText(Label("MIDI only (the score stops here)", text), new Point(UnitX(eu) + 4, Pad + 2));
+        }
+
         // C lines, so octaves are easy to follow.
         var cPen = new Pen(new SolidColorBrush(Color.FromArgb(40, 128, 128, 128)), 1);
         for (int k = 24; k <= HighKey; k += 12)
@@ -69,14 +91,14 @@ public sealed class PianoRoll : Control
         var barPen = new Pen(new SolidColorBrush(Color.FromArgb(110, 128, 128, 128)), 1);
         int upq = grid.UnitsPerBeat, upb = grid.UnitsPerBar;
         int lastUnit = (int)Math.Ceiling(grid.ToUnits(Duration));
-        int bar = 1;
         for (int u = grid.BarStartAtOrBefore(0); u <= lastUnit; u += upq)
         {
             double x = X(grid.OriginSeconds + u * grid.UnitSeconds);
             if (x < Pad) continue;
             bool isBar = ((u - grid.BarPhase) % upb + upb) % upb == 0;
             ctx.DrawLine(isBar ? barPen : beatPen, new Point(x, Pad), new Point(x, rollBottom + DrumStrip));
-            if (isBar) ctx.DrawText(Label((bar++).ToString(CultureInfo.InvariantCulture), text), new Point(x + 2, 2));
+            // Numbered like the score's bars.
+            if (isBar) ctx.DrawText(Label(q.BarNumber(u).ToString(CultureInfo.InvariantCulture), text), new Point(x + 2, 2));
         }
 
         var hidden = Hidden ?? new HashSet<string>();

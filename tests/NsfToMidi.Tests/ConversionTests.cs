@@ -14,6 +14,38 @@ public class ConversionTests
     private static double Pitch(int period) => period / 1000.0;
 
     [Fact]
+    public void NoiseDrumBuiltFromAFewFramesIsOneHit()
+    {
+        // Sunsoft style: constant volume 14, then the envelope restarted twice, one frame apart.
+        var vols = new[] { 14, 14, 14, 14, 15, 13, 11, 9, 15, 12, 9, 6, 4, 3, 2, 1, 0, 0, 0, 0, 14, 12, 0 };
+        var samples = vols.Select((v, i) => (i / 240.0, new ChannelState(v > 0, 1, v, 0)));
+        var hits = DrumExtractor.Noise(samples, (p, s) => 38, 2.5 / 60);
+        Assert.Equal(2, hits.Count);
+        Assert.Equal(20 / 240.0, hits[1].Start, 6);
+    }
+
+    [Fact]
+    public void TriangleKicksMoveToTheDrumPart()
+    {
+        string path = Path.Combine(FindRoot(), "test-files", "Gremlins_2.nsf");
+        if (!File.Exists(path)) return;
+        var log = new NsfPlayer(NsfFile.Load(path)).Run(4, 60 * 20);
+        var kept = new MidiConverter(new ConversionOptions { TonalDrums = false }).ExtractNotes(log);
+        var moved = new MidiConverter().ExtractNotes(log);
+
+        var drums = moved.Drums.Single(d => d.Name == TonalDrums.ChannelName);
+        Assert.True(drums.Hits.Count > 40);
+        Assert.True(moved.Tonal.Single(t => t.Name == "Triangle").Notes.Count <
+                    kept.Tonal.Single(t => t.Name == "Triangle").Notes.Count - 40);
+        // Each kick lines up with the noise or DPCM hit it belongs to.
+        var others = moved.Drums.Where(d => d.Name != TonalDrums.ChannelName).SelectMany(d => d.Hits).Select(h => h.Start).ToList();
+        int aligned = drums.Hits.Count(h => others.Any(t => Math.Abs(t - h.Start) < 0.5 / 60));
+        Assert.True(aligned >= drums.Hits.Count * 0.8, $"{aligned} of {drums.Hits.Count} aligned");
+        // Melody stays: the pulses are untouched.
+        Assert.Equal(kept.Tonal[0].Notes.Count, moved.Tonal[0].Notes.Count);
+    }
+
+    [Fact]
     public void VibratoStaysOneNote()
     {
         var notes = new NoteExtractor().Extract(Seq((60, 10), (60.1, 10), (60.2, 10), (60.1, 10), (60, 10), (59.9, 10), (59.8, 10), (60, 10), (0, 0)), Pitch);

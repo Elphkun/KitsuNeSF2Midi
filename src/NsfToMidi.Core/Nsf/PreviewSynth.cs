@@ -17,10 +17,13 @@ public static class PreviewSynth
 
     private static readonly int[] NoisePeriods = { 4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068 };
 
-    public static void WriteWav(SoundLog log, string path, int sampleRate = 44100)
+    /// <param name="maxSeconds">Stop after this long (e.g. where the MIDI ends), or null for the whole log.</param>
+    public static void WriteWav(SoundLog log, string path, int sampleRate = 44100, double? maxSeconds = null)
     {
         // Four snapshots per frame, matching the APU's own envelope clock.
         var frames = ApuFrameDecoder.Decode(log, 4).ToList();
+        if (maxSeconds is double max && max * log.FrameRate * 4 < frames.Count)
+            frames = frames.Take((int)Math.Ceiling(max * log.FrameRate * 4)).ToList();
         int samplesPerFrame = (int)Math.Round(sampleRate / log.FrameRate / 4);
         var pcm = new short[frames.Count * samplesPerFrame];
         double cpuPerSample = log.CpuClock / sampleRate;

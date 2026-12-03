@@ -71,7 +71,7 @@ public class NotationTests
         string path = Path.Combine(FindTestFiles(), "Mega_Man_2.nsf");
         if (!File.Exists(path)) return;
         var nsf = NsfFile.Load(path);
-        var settings = new ExportSettings { Seconds = 20, Notation = NotationOptions.Readable };
+        var settings = new ExportSettings { Seconds = 20, DetectLoop = false, Notation = NotationOptions.Readable };
         settings.SheetExclude.Add("Noise");
         settings.Staves["Pulse 1"] = StaffMode.Grand;
         var a = SongExporter.Analyze(nsf, 2, settings);
@@ -84,6 +84,104 @@ public class NotationTests
         Assert.DoesNotContain("<grace", xml);
         Assert.Contains("<staves>2</staves>", xml);
         foreach (var f in files) File.Delete(f);
+    }
+
+    [Fact]
+    public void FindsWhereSongsLoopAndEnd()
+    {
+        string path = Path.Combine(FindTestFiles(), "Mega_Man_2.nsf");
+        if (!File.Exists(path)) return;
+        var nsf = NsfFile.Load(path);
+        var player = new NsfPlayer(nsf);
+
+        // Song 8: a 10.5 s intro, then a 32 s loop.
+        var loop = LoopFinder.Find(player.Run(7, SongExporter.FramesFor(nsf, ExportSettings.SearchSeconds, false)));
+        Assert.Equal(LoopKind.Loops, loop.Kind);
+        Assert.InRange(loop.StartSeconds, 10.0, 11.0);
+        Assert.InRange(loop.LengthSeconds, 31.8, 32.2);
+
+        // Song 1 (the title screen) plays once and stops.
+        var ends = LoopFinder.Find(player.Run(0, SongExporter.FramesFor(nsf, ExportSettings.SearchSeconds, false)));
+        Assert.Equal(LoopKind.Ends, ends.Kind);
+        Assert.InRange(ends.EndSeconds, 40.0, 42.0);
+    }
+
+    [Fact]
+    public void LoopIsWrittenOnceBetweenRepeatSigns()
+    {
+        string path = Path.Combine(FindTestFiles(), "Mega_Man_2.nsf");
+        if (!File.Exists(path)) return;
+        var nsf = NsfFile.Load(path);
+        var settings = new ExportSettings();
+        var a = SongExporter.Analyze(nsf, 7, settings);
+        var q = a.Sheet;
+        Assert.NotNull(q.RepeatStartUnit);
+        Assert.Equal(0, (q.RepeatEndUnit!.Value - q.RepeatStartUnit!.Value) % q.Grid.UnitsPerBar);
+        Assert.All(q.Parts.SelectMany(p => p.Notes), n => Assert.True(n.End <= q.RepeatEndUnit));
+        // The MIDI plays the intro and the loop twice.
+        Assert.InRange(a.MidiEnd, 74.0, 75.0);
+
+        string xmlPath = Path.GetTempFileName();
+        MusicXmlWriter.Write(q, xmlPath);
+        var doc = new XmlDocument { XmlResolver = null };
+        doc.Load(XmlReader.Create(xmlPath, new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore }));
+        var parts = doc.GetElementsByTagName("part");
+        foreach (XmlElement part in parts)
+        {
+            var repeats = part.GetElementsByTagName("repeat").Cast<XmlElement>().Select(r => r.GetAttribute("direction")).ToList();
+            Assert.Equal(new[] { "forward", "backward" }, repeats);
+            var measures = part.GetElementsByTagName("measure");
+            // The backward repeat closes the last bar; nothing is written after it.
+            Assert.NotNull(((XmlElement)measures[measures.Count - 1]!).GetElementsByTagName("repeat").Cast<XmlElement>()
+                .SingleOrDefault(r => r.GetAttribute("direction") == "backward"));
+            foreach (XmlElement measure in measures)
+            {
+                var totals = new Dictionary<string, int>();
+                foreach (XmlElement note in measure.GetElementsByTagName("note"))
+                {
+                    if (note["chord"] != null || note["grace"] != null) continue;
+                    string staff = note["staff"]?.InnerText ?? "1";
+                    totals[staff] = totals.GetValueOrDefault(staff) + int.Parse(note["duration"]!.InnerText);
+                }
+                foreach (var total in totals.Values) Assert.Equal(q.Grid.UnitsPerBar, total);
+            }
+        }
+        File.Delete(xmlPath);
+    }
+
+    [Fact]
+    public void LoopThatIsNotWholeBarsEndsWithAShortBar()
+    {
+        // Akumajou Densetsu's Clock Tower loops every 22 bars and 7 eighths.
+        string path = Path.Combine(FindTestFiles(), "Akumajou_Densetsu_VRC6.nsf");
+        if (!File.Exists(path)) return;
+        var q = SongExporter.Analyze(NsfFile.Load(path), 1, new ExportSettings()).Sheet;
+        Assert.NotNull(q.RepeatEndUnit);
+        var bar = RepeatMarks.ShortLastBar(q);
+        Assert.Equal((7, 8), (bar!.Value.Beats, bar.Value.BeatType));
+
+        string xmlPath = Path.GetTempFileName();
+        MusicXmlWriter.Write(q, xmlPath);
+        var doc = new XmlDocument { XmlResolver = null };
+        doc.Load(XmlReader.Create(xmlPath, new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore }));
+        foreach (XmlElement part in doc.GetElementsByTagName("part"))
+        {
+            var measures = part.GetElementsByTagName("measure").Cast<XmlElement>().ToList();
+            for (int m = 0; m < measures.Count; m++)
+            {
+                int expected = m == measures.Count - 1 ? bar.Value.Units : q.Grid.UnitsPerBar;
+                var totals = new Dictionary<string, int>();
+                foreach (XmlElement note in measures[m].GetElementsByTagName("note"))
+                {
+                    if (note["chord"] != null || note["grace"] != null) continue;
+                    string staff = note["staff"]?.InnerText ?? "1";
+                    totals[staff] = totals.GetValueOrDefault(staff) + int.Parse(note["duration"]!.InnerText);
+                }
+                foreach (var total in totals.Values) Assert.Equal(expected, total);
+            }
+            Assert.Contains("backward", measures[^1].InnerXml);
+        }
+        File.Delete(xmlPath);
     }
 
     [Fact]

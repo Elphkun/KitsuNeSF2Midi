@@ -6,8 +6,14 @@ namespace NsfToMidi.Core.Conversion;
 /// <summary>Everything that decides what a conversion produces. Shared by the CLI and the GUI.</summary>
 public sealed class ExportSettings
 {
-    /// <summary>How much of the song to play.</summary>
+    /// <summary>How much of the song to play when no loop is looked for, or none is found.</summary>
     public double Seconds { get; set; } = 120;
+    /// <summary>Look for where the song loops (or ends) and stop there instead of at <see cref="Seconds"/>.</summary>
+    public bool DetectLoop { get; set; } = true;
+    /// <summary>How many times the loop plays in the MIDI file (after the intro).</summary>
+    public int MidiLoops { get; set; } = 2;
+    /// <summary>Longest a song is played while looking for its loop.</summary>
+    public const double SearchSeconds = 600;
     public bool Pal { get; set; }
 
     public ConversionOptions Midi { get; set; } = new();
@@ -24,7 +30,16 @@ public sealed class ExportSettings
 }
 
 /// <summary>A song played and analysed: the raw notes and the score made from them.</summary>
-public sealed record SongAnalysis(int Song, SoundLog Log, SongNotes Notes, QSong Sheet);
+/// <param name="AllNotes">Every note in the played log.</param>
+/// <param name="Loop">Where the song loops or ends (NotFound when not looked for).</param>
+public sealed record SongAnalysis(int Song, SoundLog Log, SongNotes AllNotes, LoopInfo Loop)
+{
+    /// <summary>The notes that matter: up to the MIDI's end, and at least two passes of the loop (the score needs to see it repeat).</summary>
+    public SongNotes Notes { get; init; } = AllNotes;
+    public QSong Sheet { get; init; } = null!;
+    /// <summary>Where the MIDI and the preview stop, in seconds.</summary>
+    public double MidiEnd { get; init; }
+}
 
 public static class SongExporter
 {
@@ -40,20 +55,32 @@ public static class SongExporter
     /// <summary>Play song (0-based) and work out its notes and score.</summary>
     public static SongAnalysis Analyze(NsfFile nsf, int song, ExportSettings s)
     {
-        var log = new NsfPlayer(nsf).Run(song, FramesFor(nsf, s.Seconds, s.Pal), s.Pal);
+        var log = new NsfPlayer(nsf).Run(song, FramesFor(nsf, s.DetectLoop ? ExportSettings.SearchSeconds : s.Seconds, s.Pal), s.Pal);
+        var loop = s.DetectLoop ? LoopFinder.Find(log) : LoopInfo.NotFound;
         var notes = new MidiConverter(s.Midi).ExtractNotes(log);
-        return Requantize(nsf, new SongAnalysis(song, log, notes, null!), s);
+        return Requantize(nsf, new SongAnalysis(song, log, notes, loop), s);
     }
+
+    /// <summary>Where playback stops: after the intro and N loops, just after the song ends, or at the fallback length.</summary>
+    public static double PlayEnd(LoopInfo loop, int loops, double fallbackSeconds) => loop.Kind switch
+    {
+        LoopKind.Loops => loop.StartSeconds + Math.Max(1, loops) * loop.LengthSeconds,
+        LoopKind.Ends => loop.EndSeconds + 0.5,
+        _ => fallbackSeconds,
+    };
 
     /// <summary>Make the score again from already extracted notes (fast: no emulation).</summary>
     public static SongAnalysis Requantize(NsfFile nsf, SongAnalysis a, ExportSettings s)
     {
         string composer = nsf.Artist == "<?>" ? "" : nsf.Artist;
-        var q = Quantizer.Quantize(a.Notes, SongTitle(nsf, a.Song), composer, s.Sheet);
+        double midiEnd = PlayEnd(a.Loop, s.MidiLoops, s.Seconds);
+        var notes = a.AllNotes.Trim(Math.Max(midiEnd, PlayEnd(a.Loop, 2, s.Seconds)));
+        var q = Quantizer.Quantize(notes, SongTitle(nsf, a.Song), composer, s.Sheet);
         q.Parts.RemoveAll(p => s.SheetExclude.Contains(p.Name));
+        RepeatMarks.Apply(q, a.Loop);
         foreach (var p in q.Parts)
             if (s.Staves.TryGetValue(p.Name, out var mode)) p.Staff = mode;
-        return a with { Sheet = q };
+        return a with { Notes = notes, Sheet = q, MidiEnd = midiEnd };
     }
 
     /// <summary>Write the chosen outputs for an analysed song. Returns the files written.</summary>
@@ -63,7 +90,7 @@ public static class SongExporter
         var written = new List<string>();
         if (s.WriteMidi)
         {
-            new MidiConverter(s.Midi).Convert(a.Notes, SongTitle(nsf, a.Song), stem + ".mid");
+            new MidiConverter(s.Midi).Convert(a.Notes.Trim(a.MidiEnd), SongTitle(nsf, a.Song), stem + ".mid");
             written.Add(stem + ".mid");
         }
         if (s.WriteMusicXml)

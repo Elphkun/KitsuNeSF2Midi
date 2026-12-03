@@ -166,7 +166,9 @@ public readonly record struct DrumHit(double Start, double End, int Key, int Vel
 public static class DrumExtractor
 {
     /// <summary>Noise channel hits. The key comes from <paramref name="keyOf"/>(period index, short mode).</summary>
-    public static List<DrumHit> Noise(IEnumerable<(double Seconds, ChannelState State)> samples, Func<int, bool, int> keyOf)
+    /// <param name="minRetrigger">A re-attack this soon after a hit starts is part of the same sound
+    /// (drivers build one drum from a few frames of different settings, restarting the envelope).</param>
+    public static List<DrumHit> Noise(IEnumerable<(double Seconds, ChannelState State)> samples, Func<int, bool, int> keyOf, double minRetrigger = 2.5 / 60.0988)
     {
         var hits = new List<DrumHit>();
         double start = -1; int key = 0, peak = 0, lastVol = 0;
@@ -178,7 +180,7 @@ public static class DrumExtractor
             if (!s.Audible) { Close(t); lastVol = 0; continue; }
             // A new hit is a start from silence or a re-attack. Period changes inside a
             // decaying sound (rattles, shakers) stay part of the same hit.
-            bool newHit = start < 0 || (s.Volume > lastVol && lastVol < peak);
+            bool newHit = start < 0 || (s.Volume > lastVol && lastVol < peak && t - start >= minRetrigger);
             if (newHit)
             {
                 Close(t);

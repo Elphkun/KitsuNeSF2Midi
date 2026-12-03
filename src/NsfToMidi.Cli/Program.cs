@@ -12,8 +12,13 @@ using NsfToMidi.Core.Nsf;
 //     --meter N/D                          force the time signature, e.g. 3/4, 6/8, 12/8.
 //     --detail readable|balanced|detailed  how many marks the score gets (default balanced;
 //                                          detailed also writes trills out note by note).
+//     --keep-tonal-drums                   leave kicks/toms played on the triangle or pulses as notes
+//                                          (by default they move to a "Kicks & toms" drum part).
 //     --arpeggios chord|last               fast arpeggios as chords, or just the note they land on.
 //     --staff auto|single                  single = never split a part onto two staves.
+//     By default convert finds where the song loops: the MIDI is the intro plus the loop twice
+//     (--loops N to change), the score is one pass with repeat signs. --seconds S turns this off
+//     and plays a fixed length instead.
 //   nsf2midi info  <file.nsf>
 //   nsf2midi log   <file.nsf> [--song N] [--seconds S]      raw register writes
 //   nsf2midi notes <file.nsf> [--song N] [--seconds S]      per-frame decoded pitches
@@ -30,9 +35,10 @@ string command = args[0].ToLowerInvariant();
 string path = args[1];
 int? songArg = null;
 double? secondsArg = null;
-bool pal = false, all = false, bend = true, expression = true, sheet = false;
+bool pal = false, all = false, bend = true, expression = true, sheet = false, tonalDrums = true;
 double? gridFrames = null;
 int? unitsPerBeat = null, beatsPerBar = null, barOffset = null;
+int loops = 2;
 int beatType = 4;
 string? outPath = null;
 string detail = "balanced", arpeggios = "chord", staffArg = "auto";
@@ -44,8 +50,10 @@ for (int i = 2; i < args.Length; i++)
         case "--song": songArg = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
         case "--seconds": secondsArg = double.Parse(args[++i], CultureInfo.InvariantCulture); break;
         case "--all": all = true; break;
+        case "--loops": loops = Math.Clamp(int.Parse(args[++i], CultureInfo.InvariantCulture), 1, 16); break;
         case "--no-bend": bend = false; break;
         case "--no-expression": expression = false; break;
+        case "--keep-tonal-drums": tonalDrums = false; break;
         case "--sheet": sheet = true; break;
         case "--grid": gridFrames = double.Parse(args[++i], CultureInfo.InvariantCulture); break;
         case "--units-per-beat": unitsPerBeat = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
@@ -93,8 +101,10 @@ switch (command)
         var settings = new ExportSettings
         {
             Seconds = seconds,
+            DetectLoop = secondsArg == null,
+            MidiLoops = loops,
             Pal = pal,
-            Midi = new ConversionOptions { PitchBend = bend, Expression = expression },
+            Midi = new ConversionOptions { PitchBend = bend, Expression = expression, TonalDrums = tonalDrums },
             Sheet = new Quantizer.Options
             {
                 UnitFrames = gridFrames, UnitsPerQuarter = unitsPerBeat, BeatsPerBar = beatsPerBar, BeatType = beatType, BarPhase = barOffset,
@@ -127,6 +137,8 @@ switch (command)
             SongExporter.Export(nsf, a, stem, settings);
             var results = new MidiConverter(settings.Midi).BuildTracks(a.Notes, "").Results;
             Console.WriteLine($"Song {s + 1}: {string.Join(", ", results.Select(r => $"{r.Name} {r.NoteCount}"))} -> {stem}.mid");
+            if (settings.DetectLoop)
+                Console.WriteLine($"  Length: {a.Loop}; MIDI is {a.MidiEnd:F1} s");
 
             if (sheet)
             {
@@ -135,6 +147,10 @@ switch (command)
                 Console.WriteLine($"  Sheet: {q.Grid}, key {keyName}, {q.OffGridNotes} notes off the grid -> {stem}.musicxml");
                 if (q.MeterScores != null)
                     Console.WriteLine($"  Meter: {q.Grid.Meter} sensed (repetition by bar length: {string.Join(", ", q.MeterScores.OrderBy(k => k.Key).Select(k => $"{k.Key}={k.Value:F2}"))})");
+                if (q.RepeatStartUnit != null)
+                    Console.WriteLine($"  Repeat: bars {q.BarNumber(q.RepeatStartUnit.Value)}-{q.BarNumber(q.RepeatEndUnit!.Value - 1)}" +
+                                      (RepeatMarks.ShortLastBar(q) is { } sb ? $" (the loop isn't whole bars: the last bar is {sb.Beats}/{sb.BeatType})" : ""));
+                else if (q.EndText != null) Console.WriteLine($"  Repeat: the loop is shorter than a bar; the score ends with \"{q.EndText}\"");
                 if (q.Grid.Fit < 0.85)
                     Console.WriteLine("  Warning: the grid fits poorly. The tempo may change mid-song; try --grid to force a step.");
             }
@@ -164,7 +180,7 @@ switch (command)
 
         Console.WriteLine($"# {nsf.Title} - song {song + 1}/{nsf.TotalSongs}, {frames} frames at {log.FrameRate:F2} Hz, {log.Writes.Count} writes" +
                           (log.OverrunFrames > 0 ? $", {log.OverrunFrames} overrun frames" : "") +
-                          (log.Jammed ? ", CPU JAMMED" : ""));
+                          (log.Jammed ? ", CPU JAMMED" : "") + (log.Crashed ? ", driver crashed (BRK): the rest is silent" : ""));
 
         if (command == "wav")
         {

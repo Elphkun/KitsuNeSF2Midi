@@ -56,6 +56,22 @@ public sealed class QSong
     public IReadOnlyDictionary<int, double>? MeterScores { get; init; }
     /// <summary>Notes that didn't sit well on the grid, for the summary.</summary>
     public int OffGridNotes { get; set; }
+
+    /// <summary>Unit where a forward repeat sign goes (always a bar line), when the loop fits whole bars.</summary>
+    public int? RepeatStartUnit { get; set; }
+    /// <summary>Unit where the backward repeat sign goes (a bar line); the score stops here.</summary>
+    public int? RepeatEndUnit { get; set; }
+    /// <summary>Where the written music stops, if it was cut (at the loop end or the song's end).</summary>
+    public int? EndUnit { get; set; }
+    /// <summary>Text at the end, e.g. "Loops back to bar 5", when the loop doesn't fit repeat signs.</summary>
+    public string? EndText { get; set; }
+    /// <summary>The song ends rather than loops: finish with a final bar line.</summary>
+    public bool FinalBarline { get; set; }
+
+    /// <summary>The unit where bar 1 starts (the bar holding the first note).</summary>
+    public int FirstBarUnit => Grid.BarStartAtOrBefore(Parts.SelectMany(p => p.Notes).Select(n => n.Start).DefaultIfEmpty(0).Min());
+    /// <summary>Bar number (from 1) that a unit falls in.</summary>
+    public int BarNumber(int unit) => (Grid.BarStartAtOrBefore(unit) - FirstBarUnit) / Grid.UnitsPerBar + 1;
 }
 
 /// <summary>

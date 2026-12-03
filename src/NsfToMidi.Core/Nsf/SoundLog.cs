@@ -27,4 +27,6 @@ public sealed class SoundLog
     public int OverrunFrames { get; init; }
     /// <summary>True if the CPU hit a jam opcode, which usually means a bad rip or an emulator bug.</summary>
     public bool Jammed { get; init; }
+    /// <summary>The driver hit a BRK (ran into data) and the song stopped there.</summary>
+    public bool Crashed { get; init; }
 }

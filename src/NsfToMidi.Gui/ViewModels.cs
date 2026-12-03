@@ -69,6 +69,8 @@ public sealed class MainViewModel : Observable
     private SongItem? _selected;
     private decimal _seconds = 120;
     private bool _pal;
+    private bool _detectLoop = true;
+    private decimal _midiLoops = 2;
 
     private int _detail = 1;
     private bool _grace = true, _articulations = true, _arpeggioLast, _autoGrand = true, _trills = true;
@@ -91,7 +93,10 @@ public sealed class MainViewModel : Observable
     private SongAnalysis? _analysis;
 
     // The emulation result is cached; changing score options only re-quantizes.
-    private (int song, double seconds, bool pal)? _cachedKey;
+    private (int song, double seconds, bool pal, bool tonalDrums)? _cachedKey;
+    // What decides the emulation: with loop finding on, the song is always played for the search length.
+    private static (int, double, bool, bool) EmulationKey(int song, ExportSettings s) =>
+        (song, s.DetectLoop ? ExportSettings.SearchSeconds : s.Seconds, s.Pal, s.Midi.TonalDrums);
     private SongAnalysis? _cached;
     private int _version;
     private readonly DispatcherTimer _debounce;
@@ -120,6 +125,13 @@ public sealed class MainViewModel : Observable
     public SongItem? SelectedSong { get => _selected; set { if (Set(ref _selected, value)) Schedule(); } }
     public decimal Seconds { get => _seconds; set { if (Set(ref _seconds, Math.Clamp(value, 5, 900))) Schedule(); } }
     public bool Pal { get => _pal; set { if (Set(ref _pal, value)) Schedule(); } }
+    public bool DetectLoop
+    {
+        get => _detectLoop;
+        set { if (Set(ref _detectLoop, value)) { OnPropertyChanged(nameof(LengthLabel)); Schedule(); } }
+    }
+    public decimal MidiLoops { get => _midiLoops; set { if (Set(ref _midiLoops, Math.Clamp(value, 1, 4))) Schedule(); } }
+    public string LengthLabel => DetectLoop ? "Length if no loop is found (seconds)" : "Length (seconds)";
 
     // Score detail.
     public static string[] DetailChoices { get; } = { "Readable", "Balanced", "Detailed", "Custom" };
@@ -209,6 +221,9 @@ public sealed class MainViewModel : Observable
     // MIDI.
     public bool PitchBend { get => _bend; set => Set(ref _bend, value); }
     public bool Expression { get => _expression; set => Set(ref _expression, value); }
+    private bool _tonalDrums = true;
+    /// <summary>Move kicks and toms played on the triangle or pulses to the drum part (needs the song played again).</summary>
+    public bool TonalDrums { get => _tonalDrums; set { if (Set(ref _tonalDrums, value)) Schedule(); } }
 
     // Output.
     public string OutputFolder { get => _outputFolder; set => Set(ref _outputFolder, value); }
@@ -256,11 +271,14 @@ public sealed class MainViewModel : Observable
         var s = new ExportSettings
         {
             Seconds = (double)Seconds,
+            DetectLoop = DetectLoop,
+            MidiLoops = (int)MidiLoops,
             Pal = Pal,
             Midi = new ConversionOptions
             {
                 PitchBend = PitchBend,
                 Expression = Expression,
+                TonalDrums = TonalDrums,
                 ExcludeChannels = Channels.Where(c => !c.InMidi).Select(c => c.Name).ToHashSet(),
             },
             Sheet = new Quantizer.Options
@@ -299,7 +317,7 @@ public sealed class MainViewModel : Observable
         var nsf = _nsf;
         int song = SelectedSong.Index;
         var settings = BuildSettings();
-        var key = (song, settings.Seconds, settings.Pal);
+        var key = EmulationKey(song, settings);
         var cached = _cachedKey == key ? _cached : null;
         int version = ++_version;
         Busy = true;
@@ -334,9 +352,26 @@ public sealed class MainViewModel : Observable
             }
             Detected = $"{q.Grid.BeatBpm:F1} BPM{(q.Grid.IsCompound ? " (dotted quarter)" : "")}   ·   {q.Grid.Meter}   ·   key {SongExporter.KeyName(q.KeyFifths, q.KeyIsMinor)}   ·   " +
                        $"grid step {q.Grid.UnitFrames:F2} frames (1/{q.Grid.UnitsPerQuarter * 4} note)   ·   fit {q.Grid.Fit:P0}" +
-                       (q.Grid.Fit < 0.85 ? "   ·   poor fit: try another grid step (right-hand panel)" : "");
+                       (q.Grid.Fit < 0.85 ? "   ·   poor fit: try another grid step (right-hand panel)" : "") +
+                       (settings.DetectLoop ? "\n" + LoopText(a) : "");
             Status = $"Song {song + 1} ready.";
         }));
+    }
+
+    private static string LoopText(SongAnalysis a)
+    {
+        var q = a.Sheet;
+        string where = a.Loop.Kind switch
+        {
+            LoopKind.Loops => $"Loops after a {a.Loop.StartSeconds:F1} s intro; one pass of the loop is {a.Loop.LengthSeconds:F1} s",
+            LoopKind.Ends => $"Ends at {a.Loop.EndSeconds:F1} s",
+            _ => "No loop found in 10 minutes; using the length on the left",
+        };
+        string score = q.RepeatStartUnit is int rs && q.RepeatEndUnit is int re
+            ? $"score repeats bars {q.BarNumber(rs)} to {q.BarNumber(re - 1)}" +
+              (RepeatMarks.ShortLastBar(q) is { } sb ? $" (the loop isn't whole bars, so the last bar is {sb.Beats}/{sb.BeatType})" : "")
+            : q.EndText != null ? $"score ends with \"{q.EndText}\" (the loop is shorter than a bar)" : "";
+        return $"{where}   ·   MIDI is {a.MidiEnd:F1} s" + (score.Length > 0 ? "   ·   " + score : "");
     }
 
     private void UpdateChannels(SongAnalysis a, ExportSettings settings)
@@ -399,7 +434,7 @@ public sealed class MainViewModel : Observable
                 Status = $"Exporting song {s + 1} ({i + 1} of {songs.Count})...";
                 var files = await Task.Run(() =>
                 {
-                    var a = cached != null && cachedKey == (s, settings.Seconds, settings.Pal)
+                    var a = cached != null && cachedKey == EmulationKey(s, settings)
                         ? SongExporter.Requantize(nsf, cached, settings)
                         : SongExporter.Analyze(nsf, s, settings);
                     return SongExporter.Export(nsf, a, Path.Combine(folder, $"{baseName} - {s + 1:D2}"), settings);
@@ -427,7 +462,7 @@ public sealed class MainViewModel : Observable
     {
         if (Analysis == null) return null;
         string path = Path.Combine(Path.GetTempPath(), $"{Path.GetFileNameWithoutExtension(NsfPath)} - {Analysis.Song + 1:D2} (preview).wav");
-        PreviewSynth.WriteWav(Analysis.Log, path);
+        PreviewSynth.WriteWav(Analysis.Log, path, maxSeconds: Analysis.MidiEnd);
         return path;
     }
 }

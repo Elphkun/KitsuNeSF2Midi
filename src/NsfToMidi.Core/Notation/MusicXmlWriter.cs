@@ -45,7 +45,7 @@ public static class MusicXmlWriter
         var g = song.Grid;
         int upb = g.UnitsPerBar;
         int firstUnit = song.Parts.SelectMany(p => p.Notes).Select(n => n.Start).DefaultIfEmpty(0).Min();
-        int lastUnit = song.Parts.SelectMany(p => p.Notes).Select(n => n.End).DefaultIfEmpty(upb).Max();
+        int lastUnit = Math.Max(song.EndUnit ?? 0, song.Parts.SelectMany(p => p.Notes).Select(n => n.End).DefaultIfEmpty(upb).Max());
         int barZero = g.BarStartAtOrBefore(firstUnit);
         int bars = Math.Max(1, (int)Math.Ceiling((lastUnit - barZero) / (double)upb));
 
@@ -63,7 +63,7 @@ public static class MusicXmlWriter
             w.WriteStartElement("creator"); w.WriteAttributeString("type", "composer"); w.WriteString(song.Composer); w.WriteEndElement();
         }
         w.WriteStartElement("encoding");
-        w.WriteElementString("software", "NsfToMidi");
+        w.WriteElementString("software", "KitsuNeSF2Midi");
         w.WriteEndElement();
         w.WriteEndElement();
 
@@ -132,7 +132,9 @@ public static class MusicXmlWriter
         }
         else staves.Add(part.Notes);
 
-        var layouts = staves.Select(notes => Layout(notes, barZero, bars, upb)).ToList();
+        var shortBar = RepeatMarks.ShortLastBar(song);
+        int scoreEnd = shortBar != null ? song.EndUnit!.Value : barZero + bars * upb;
+        var layouts = staves.Select(notes => Layout(notes, barZero, scoreEnd, upb)).ToList();
         var nextKeys = staves.Select(NextDifferentKey).ToList();
 
         // Dynamics follow the general loudness, not every echo or accent: each note's band is
@@ -196,13 +198,28 @@ public static class MusicXmlWriter
                 }
             }
 
+            int barUnit = barZero + bar * upb;
+            bool lastBar = bar == bars - 1;
+            int barLength = lastBar && shortBar != null ? shortBar.Value.Units : upb;
+            if (lastBar && shortBar is { } sb)
+            {
+                // The loop ends partway through a bar: this bar gets its own, shorter, time signature.
+                w.WriteStartElement("attributes");
+                w.WriteStartElement("time");
+                w.WriteElementString("beats", sb.Beats.ToString());
+                w.WriteElementString("beat-type", sb.BeatType.ToString());
+                w.WriteEndElement();
+                w.WriteEndElement();
+            }
+            if (song.RepeatStartUnit == barUnit) WriteBarline(w, "left", "heavy-light", "forward");
+
             for (int st = 0; st < staves.Count; st++)
             {
                 int? staffNo = staves.Count > 1 ? st + 1 : null;
                 string voice = st == 0 ? "1" : "5";
                 if (st > 0)
                 {
-                    w.WriteStartElement("backup"); w.WriteElementString("duration", upb.ToString()); w.WriteEndElement();
+                    w.WriteStartElement("backup"); w.WriteElementString("duration", barLength.ToString()); w.WriteEndElement();
                 }
 
                 var inBar = layouts[st].Where(s => s.bar == bar).OrderBy(s => s.pos).ToList();
@@ -251,9 +268,28 @@ public static class MusicXmlWriter
                     }
                 }
             }
+            if (lastBar && first && song.EndText != null)
+            {
+                w.WriteStartElement("direction"); w.WriteAttributeString("placement", "above");
+                w.WriteStartElement("direction-type");
+                w.WriteStartElement("words"); w.WriteAttributeString("halign", "right"); w.WriteString(song.EndText); w.WriteEndElement();
+                w.WriteEndElement();
+                w.WriteEndElement();
+            }
+            if (song.RepeatEndUnit == barUnit + barLength) WriteBarline(w, "right", "light-heavy", "backward");
+            else if (lastBar && song.FinalBarline) WriteBarline(w, "right", "light-heavy", null);
+            else if (lastBar && song.EndText != null) WriteBarline(w, "right", "light-light", null);
             w.WriteEndElement(); // measure
         }
         w.WriteEndElement(); // part
+    }
+
+    private static void WriteBarline(XmlWriter w, string location, string style, string? repeat)
+    {
+        w.WriteStartElement("barline"); w.WriteAttributeString("location", location);
+        w.WriteElementString("bar-style", style);
+        if (repeat != null) { w.WriteStartElement("repeat"); w.WriteAttributeString("direction", repeat); w.WriteEndElement(); }
+        w.WriteEndElement();
     }
 
     /// <summary>The staff a part is written on: its own setting, or the clearest choice for its range.</summary>
@@ -307,7 +343,7 @@ public static class MusicXmlWriter
     }
 
     // Lay the notes out bar by bar, splitting at bar lines with ties.
-    private static List<(int bar, int pos, int len, QNote? note, bool tieStart, bool tieStop)> Layout(List<QNote> notes, int barZero, int bars, int upb)
+    private static List<(int bar, int pos, int len, QNote? note, bool tieStart, bool tieStop)> Layout(List<QNote> notes, int barZero, int end, int upb)
     {
         var segments = new List<(int bar, int pos, int len, QNote? note, bool tieStart, bool tieStop)>();
         int cursor = barZero;
@@ -320,7 +356,6 @@ public static class MusicXmlWriter
             AddSpan(segments, start, len, n, barZero, upb);
             cursor = start + len;
         }
-        int end = barZero + bars * upb;
         if (cursor < end) AddSpan(segments, cursor, end - cursor, null, barZero, upb);
         return segments;
     }

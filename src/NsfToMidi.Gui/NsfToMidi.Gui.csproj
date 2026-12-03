@@ -5,7 +5,11 @@
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>NsfToMidiGui</AssemblyName>
+    <AssemblyName>KitsuNeSF2Midi</AssemblyName>
+    <Product>KitsuNeSF2Midi</Product>
+    <Title>KitsuNeSF2Midi</Title>
+    <!-- The icon lives at the solution root; this puts it on the .exe. -->
+    <ApplicationIcon>..\..\KitsuNeSF2Midi.ico</ApplicationIcon>
     <RootNamespace>NsfToMidi.Gui</RootNamespace>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -16,6 +20,11 @@
     <PackageReference Include="Avalonia.Desktop" Version="11.3.23" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.23" />
     <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.23" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The same icon for the window title bar and taskbar. -->
+    <AvaloniaResource Include="..\..\KitsuNeSF2Midi.ico" Link="Assets\KitsuNeSF2Midi.ico" />
   </ItemGroup>
 
   <ItemGroup>

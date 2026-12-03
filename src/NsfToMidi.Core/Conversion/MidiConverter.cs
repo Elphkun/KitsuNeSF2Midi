@@ -21,6 +21,9 @@ public sealed class ConversionOptions
     public int TriangleProgram { get; init; } = 33;  // Electric Bass (finger)
     public int SawProgram { get; init; } = 81;       // Lead 2 (sawtooth)
 
+    /// <summary>Move drum blips played on the triangle or pulse channels (kicks, toms) to a drum channel.</summary>
+    public bool TonalDrums { get; init; } = true;
+
     /// <summary>Channels (by name, e.g. "Pulse 2") to leave out of the MIDI file.</summary>
     public IReadOnlySet<string> ExcludeChannels { get; init; } = new HashSet<string>();
 
@@ -48,6 +51,30 @@ public sealed class SongNotes
     public double FrameRate { get; init; }
     public List<TonalChannel> Tonal { get; } = new();
     public List<DrumChannel> Drums { get; } = new();
+
+    /// <summary>The same song cut off at <paramref name="end"/> seconds.</summary>
+    public SongNotes Trim(double end)
+    {
+        var t = new SongNotes { FrameRate = FrameRate };
+        foreach (var ch in Tonal)
+        {
+            var notes = new List<ExtractedNote>();
+            foreach (var n in ch.Notes.Where(n => n.Start < end))
+            {
+                if (n.End <= end) { notes.Add(n); continue; }
+                var cut = new ExtractedNote { Start = n.Start, End = end, Key = n.Key, PeakVolume = n.PeakVolume };
+                cut.Points.AddRange(n.Points.Where(p => p.Seconds < end));
+                notes.Add(cut);
+            }
+            t.Tonal.Add(ch with { Notes = notes });
+        }
+        foreach (var d in Drums)
+        {
+            var hits = d.Hits.Where(h => h.Start < end).Select(h => h.End > end ? h with { End = end } : h).ToList();
+            t.Drums.Add(d with { Hits = hits });
+        }
+        return t;
+    }
 }
 
 /// <summary>Converts a song's sound log to a Standard MIDI File.</summary>
@@ -130,7 +157,7 @@ public sealed class MidiConverter
             Tonal("Sawtooth", 5, _o.SawProgram, f => f.Vrc6!.Saw, p => ApuFrameDecoder.MidiNote(ApuFrameDecoder.SawFrequency(p, clock)), false);
         }
 
-        var noise = DrumExtractor.Noise(frames.Select(f => (f.Seconds, f.Noise)), _o.NoiseDrumKey);
+        var noise = DrumExtractor.Noise(frames.Select(f => (f.Seconds, f.Noise)), _o.NoiseDrumKey, 2.5 / log.FrameRate);
         song.Drums.Add(new DrumChannel("Noise", noise, noise.Select(h => h.Key).Distinct().Count()));
 
         // Each distinct DPCM sample gets its own drum key, in order of first use.
@@ -146,6 +173,7 @@ public sealed class MidiConverter
         var triggers = frames.SelectMany(f => f.DmcTriggers).Select(t => (CycleToSeconds(t.Cycle), t));
         var dpcm = DrumExtractor.Dpcm(triggers, clock, log.Pal, DpcmKey);
         song.Drums.Add(new DrumChannel("DPCM", dpcm, dpcmKeys.Count));
+        if (_o.TonalDrums) Conversion.TonalDrums.Separate(song);
         return song;
     }
 

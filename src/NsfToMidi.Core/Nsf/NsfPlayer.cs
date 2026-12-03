@@ -40,11 +40,15 @@ public sealed class NsfPlayer
         double frameRate = 1_000_000.0 / speed;
 
         var memory = new NsfMemory(_nsf);
+        _memory = memory;
+        _crashed = false;
         var cpu = new Cpu6502(memory);
         var writes = new List<SoundWrite>();
 
         int currentFrame = -1;
         long frameStartCycle = 0;
+        memory.Clock = () => cpu.Cycles;
+        memory.Pal = pal;
         memory.SoundWrite += (addr, val) =>
             writes.Add(new SoundWrite(currentFrame, (int)(cpu.Cycles - frameStartCycle), addr, val, cpu.Cycles));
 
@@ -83,8 +87,9 @@ public sealed class NsfPlayer
             }
 
             // Run PLAY. If it doesn't finish this frame, it carries on into the next one.
+            if (_crashed) continue; // silence for the rest of the song
             playRunning = !RunUntilReturn(cpu, (long)nextFrameAt - cpu.Cycles);
-            if (playRunning) overruns++;
+            if (playRunning && !_crashed) overruns++;
         }
 
         return new SoundLog
@@ -99,6 +104,7 @@ public sealed class NsfPlayer
             Writes = writes,
             OverrunFrames = overruns,
             Jammed = cpu.Jammed,
+            Crashed = _crashed,
         };
     }
 
@@ -109,14 +115,21 @@ public sealed class NsfPlayer
     }
 
     /// <summary>Execute until the routine returns to the sentinel. Returns false if it ran out of cycles.</summary>
-    private static bool RunUntilReturn(Cpu6502 cpu, long maxCycles)
+    private bool _crashed;
+
+    private bool RunUntilReturn(Cpu6502 cpu, long maxCycles)
     {
         long limit = cpu.Cycles + maxCycles;
         while (cpu.PC != ReturnSentinel)
         {
-            if (cpu.Cycles >= limit || cpu.Jammed) return false;
+            if (cpu.Cycles >= limit || cpu.Jammed || _crashed) return false;
+            // NSF code has no use for BRK; reaching one means the driver ran off into data
+            // (a rip with an unused, broken track). The song stops there.
+            if (_memory!.Read(cpu.PC) == 0x00) { _crashed = true; return false; }
             cpu.Step();
         }
         return true;
     }
+
+    private NsfMemory? _memory;
 }

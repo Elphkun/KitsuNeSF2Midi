@@ -7,6 +7,8 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <AssemblyName>nsf2midi</AssemblyName>
+    <Product>KitsuNeSF2Midi</Product>
+    <ApplicationIcon>..\..\KitsuNeSF2Midi.ico</ApplicationIcon>
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>

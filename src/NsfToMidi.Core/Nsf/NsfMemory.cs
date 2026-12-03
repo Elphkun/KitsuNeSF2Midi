@@ -23,6 +23,12 @@ public sealed class NsfMemory : IBus
     private readonly NsfFile _nsf;
     private readonly byte[] _apuRegs = new byte[0x18];
 
+    /// <summary>The CPU's cycle count, so $4015 can tell whether a DPCM sample is still playing.</summary>
+    public Func<long>? Clock { get; set; }
+    /// <summary>PAL timing for the DPCM rate table.</summary>
+    public bool Pal { get; set; }
+    private long _dmcEnd;
+
     /// <summary>Raised for every write to a sound register: (address, value).</summary>
     public event Action<ushort, byte>? SoundWrite;
 
@@ -81,6 +87,7 @@ public sealed class NsfMemory : IBus
         {
             if (a == 0x4014 || a == 0x4016) return; // OAM DMA / controller strobe: not sound
             _apuRegs[a - 0x4000] = v;
+            if (a == 0x4015) DmcControl(v);
             SoundWrite?.Invoke(a, v);
             return;
         }
@@ -95,8 +102,28 @@ public sealed class NsfMemory : IBus
     }
 
     // Drivers sometimes poll $4015 to see which channels are still playing. We don't
-    // emulate length counters yet, so report a channel as active if it's enabled.
-    private byte ApuStatus() => (byte)(_apuRegs[0x15] & 0x1F);
+    // emulate length counters yet, so a tone channel counts as active if it's enabled.
+    // DPCM is timed properly: some drivers (Sunsoft's) wait for a sample to finish, and
+    // would wait forever if it never did.
+    private byte ApuStatus()
+    {
+        long now = Clock?.Invoke() ?? 0;
+        bool dmcActive = (_apuRegs[0x10] & 0x40) != 0 && (_apuRegs[0x15] & 0x10) != 0 || now < _dmcEnd;
+        return (byte)((_apuRegs[0x15] & 0x0F) | (dmcActive ? 0x10 : 0));
+    }
+
+    private static readonly int[] NtscDmcRates = { 428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54 };
+    private static readonly int[] PalDmcRates = { 398, 354, 316, 298, 276, 236, 210, 198, 176, 148, 132, 118, 98, 78, 66, 50 };
+
+    private void DmcControl(byte v)
+    {
+        long now = Clock?.Invoke() ?? 0;
+        if ((v & 0x10) == 0) { _dmcEnd = 0; return; }
+        if (now < _dmcEnd) return; // already playing: enabling again doesn't restart it
+        int bytes = _apuRegs[0x13] * 16 + 1;
+        int rate = (Pal ? PalDmcRates : NtscDmcRates)[_apuRegs[0x10] & 0x0F];
+        _dmcEnd = now + (long)bytes * 8 * rate;
+    }
 
     private bool IsExpansionRegister(ushort a)
     {

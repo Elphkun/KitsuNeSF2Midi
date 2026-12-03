@@ -2,7 +2,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="using:NsfToMidi.Gui"
         x:Class="NsfToMidi.Gui.MainWindow"
-        Title="NSF to MIDI"
+        Title="KitsuNeSF2Midi"
+        Icon="/Assets/KitsuNeSF2Midi.ico"
         Width="1280" Height="820" MinWidth="900" MinHeight="560"
         DragDrop.AllowDrop="True">
   <DockPanel Margin="12">
@@ -48,7 +49,13 @@
           <Button Content="All" Click="OnAll" />
           <Button Content="None" Click="OnNone" />
         </StackPanel>
-        <TextBlock Text="Length (seconds)" Classes="hint" />
+        <CheckBox Content="Stop where the song loops" IsChecked="{Binding DetectLoop}"
+                  ToolTip.Tip="Find where the music starts repeating. The MIDI plays the intro and the loop; the score writes the loop once between repeat signs." />
+        <StackPanel Spacing="4" IsVisible="{Binding DetectLoop}">
+          <TextBlock Text="Times through the loop in the MIDI" Classes="hint" TextWrapping="Wrap" />
+          <NumericUpDown Value="{Binding MidiLoops}" Minimum="1" Maximum="4" Increment="1" FormatString="0" />
+        </StackPanel>
+        <TextBlock Text="{Binding LengthLabel}" Classes="hint" />
         <NumericUpDown Value="{Binding Seconds}" Minimum="5" Maximum="900" Increment="15" FormatString="0" />
         <CheckBox Content="PAL timing" IsChecked="{Binding Pal}" />
       </StackPanel>
@@ -120,6 +127,10 @@
         <TextBlock Text="MIDI (as played)" Classes="h" />
         <CheckBox Content="Vibrato and slides as pitch bend" IsChecked="{Binding PitchBend}" />
         <CheckBox Content="Volume changes as expression (CC11)" IsChecked="{Binding Expression}" />
+        <CheckBox IsChecked="{Binding TonalDrums}"
+                  ToolTip.Tip="Many games play kicks and toms as short pitch dives on the triangle or a pulse. On: they go to the drum part (score and MIDI). Off: they stay as notes on their channel, exactly as played.">
+          <TextBlock Text="Kicks and toms played on pitched channels go to the drums" TextWrapping="Wrap" />
+        </CheckBox>
       </StackPanel>
     </ScrollViewer>
 
@@ -153,7 +164,7 @@
             <TextBlock Text="Preview" Classes="h" Margin="0" />
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
               <TextBlock Text="Zoom" Classes="hint" VerticalAlignment="Center" />
-              <Slider Name="ZoomSlider" Width="140" Minimum="20" Maximum="400" Value="80" />
+              <Slider Name="ZoomSlider" Width="140" Minimum="8" Maximum="400" Value="80" />
             </StackPanel>
           </Grid>
           <TextBlock Text="{Binding Detected}" Classes="hint" />
