@@ -64,7 +64,7 @@ Project Properties > Debug > Command line arguments.
 - Velocity is the note's peak volume, and volume changes inside a note (envelopes, fades)
   are CC11 expression. Both use a square-root curve, because NES volume is linear in
   amplitude while MIDI loudness is roughly squared. The original NSF2MIDI does the same.
-- Vibrato and slides are pitch bend, with the bend range set to 12 semitones (RPN 0).
+- Vibrato and slides are pitch bend, with the bend range set to 24 semitones (RPN 0), so big sweeps fit.
 - Tempo is a fixed 120 BPM, so the timing is exact in seconds but the bar lines don't
   line up with the music yet. Tempo detection comes in step 3.
 

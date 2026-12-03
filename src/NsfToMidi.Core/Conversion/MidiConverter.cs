@@ -9,7 +9,7 @@ public sealed class ConversionOptions
     /// <summary>Write vibrato and slides as pitch bend. Off = every note sits exactly on its key.</summary>
     public bool PitchBend { get; init; } = true;
     /// <summary>Pitch bend range in semitones (sent to each channel as RPN 0).</summary>
-    public int BendRange { get; init; } = 12;
+    public int BendRange { get; init; } = 24;
     /// <summary>Write volume changes inside a note (envelopes, fades) as CC11 expression.</summary>
     public bool Expression { get; init; } = true;
     /// <summary>Tempo written to the file. Until tempo detection exists (step 3) this only sets the grid notation software shows.</summary>
