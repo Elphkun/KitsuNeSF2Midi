@@ -28,8 +28,9 @@ public readonly record struct MidiEvent(long Tick, byte[] Data, int Order = 1)
     public static MidiEvent Tempo(long tick, int microsPerQuarter) =>
         Meta(tick, 0x51, new[] { (byte)(microsPerQuarter >> 16), (byte)(microsPerQuarter >> 8), (byte)microsPerQuarter });
 
-    public static MidiEvent TimeSignature(long tick, int num, int denPow2) =>
-        Meta(tick, 0x58, new[] { (byte)num, (byte)denPow2, (byte)24, (byte)8 });
+    /// <param name="clocksPerClick">MIDI clocks per metronome click: 24 = a quarter, 36 = a dotted quarter.</param>
+    public static MidiEvent TimeSignature(long tick, int num, int denPow2, int clocksPerClick = 24) =>
+        Meta(tick, 0x58, new[] { (byte)num, (byte)denPow2, (byte)clocksPerClick, (byte)8 });
 }
 
 /// <summary>A track: a name and a list of events in any order (sorted on write).</summary>

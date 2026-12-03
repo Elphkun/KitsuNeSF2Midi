@@ -1,0 +1,168 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="using:NsfToMidi.Gui"
+        x:Class="NsfToMidi.Gui.MainWindow"
+        Title="NSF to MIDI"
+        Width="1280" Height="820" MinWidth="900" MinHeight="560"
+        DragDrop.AllowDrop="True">
+  <DockPanel Margin="12">
+
+    <!-- File -->
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*" Margin="0,0,0,10">
+      <Button Name="OpenButton" Content="Open NSF..." Click="OnOpen" Padding="14,6" />
+      <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+        <TextBlock Text="{Binding Info}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+        <TextBlock Text="{Binding NsfPath}" Classes="hint" TextTrimming="CharacterEllipsis" />
+      </StackPanel>
+    </Grid>
+
+    <!-- Output -->
+    <Border DockPanel.Dock="Bottom" BorderBrush="#40808080" BorderThickness="0,1,0,0" Padding="0,10,0,0" Margin="0,10,0,0">
+      <StackPanel Spacing="8">
+        <Grid ColumnDefinitions="Auto,*,Auto">
+          <TextBlock Text="Save to" VerticalAlignment="Center" Margin="0,0,8,0" />
+          <TextBox Grid.Column="1" Text="{Binding OutputFolder}" />
+          <Button Grid.Column="2" Content="Browse..." Click="OnBrowse" Margin="8,0,0,0" />
+        </Grid>
+        <WrapPanel>
+          <CheckBox Content="MIDI (as played)" IsChecked="{Binding WriteMidi}" Margin="0,0,16,0" />
+          <CheckBox Content="Score (MusicXML)" IsChecked="{Binding WriteMusicXml}" Margin="0,0,16,0" />
+          <CheckBox Content="MIDI (quantized)" IsChecked="{Binding WriteQuantizedMidi}" Margin="0,0,24,0" />
+          <Button Content="Export checked songs" Click="OnExport" Classes="accent" IsEnabled="{Binding HasFile}" Margin="0,0,8,0" />
+          <Button Content="Open score" Click="OnOpenScore" IsEnabled="{Binding HasFile}" Margin="0,0,8,0"
+                  ToolTip.Tip="Opens this song's score in your notation app (MuseScore, Finale...)" />
+          <Button Content="Listen" Click="OnListen" IsEnabled="{Binding HasFile}"
+                  ToolTip.Tip="Plays a rough preview of the song in your audio player" />
+        </WrapPanel>
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <ProgressBar IsIndeterminate="True" IsVisible="{Binding Busy}" Width="80" VerticalAlignment="Center" />
+          <TextBlock Text="{Binding Status}" Classes="hint" VerticalAlignment="Center" />
+        </StackPanel>
+      </StackPanel>
+    </Border>
+
+    <!-- Songs -->
+    <DockPanel DockPanel.Dock="Left" Width="190" Margin="0,0,12,0">
+      <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,8,0,0">
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <Button Content="All" Click="OnAll" />
+          <Button Content="None" Click="OnNone" />
+        </StackPanel>
+        <TextBlock Text="Length (seconds)" Classes="hint" />
+        <NumericUpDown Value="{Binding Seconds}" Minimum="5" Maximum="900" Increment="15" FormatString="0" />
+        <CheckBox Content="PAL timing" IsChecked="{Binding Pal}" />
+      </StackPanel>
+      <TextBlock DockPanel.Dock="Top" Text="Songs" Classes="h" Margin="0,0,0,6" />
+      <TextBlock DockPanel.Dock="Top" Text="Click a song to preview it. Checked songs are exported." Classes="hint" Margin="0,0,0,6" />
+      <ListBox ItemsSource="{Binding Songs}" SelectedItem="{Binding SelectedSong}">
+        <ListBox.ItemTemplate>
+          <DataTemplate>
+            <StackPanel Orientation="Horizontal" Spacing="4">
+              <CheckBox IsChecked="{Binding IsChecked}" MinWidth="0" />
+              <TextBlock Text="{Binding Label}" VerticalAlignment="Center" />
+            </StackPanel>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+    </DockPanel>
+
+    <!-- Tuning -->
+    <ScrollViewer DockPanel.Dock="Right" Width="320" Margin="12,0,0,0">
+      <StackPanel Margin="0,0,12,0">
+        <TextBlock Text="Score detail" Classes="h" Margin="0,0,0,6" />
+        <TextBlock Text="Readable keeps the page clean for playing. Detailed writes everything the chip does." Classes="hint" />
+        <ComboBox ItemsSource="{x:Static local:MainViewModel.DetailChoices}" SelectedIndex="{Binding Detail}" HorizontalAlignment="Stretch" Margin="0,6" />
+        <CheckBox Content="Grace notes" IsChecked="{Binding GraceNotes}" />
+        <CheckBox Content="Slides as scoop / fall marks" IsChecked="{Binding Articulations}" />
+        <CheckBox Content="Fast warbles as trills" IsChecked="{Binding TrillMarks}"
+                  ToolTip.Tip="Off: every note of a fast two-note warble is written out." />
+        <CheckBox Content="Arpeggios as the landing note only" IsChecked="{Binding ArpeggioLastNote}"
+                  ToolTip.Tip="Off: fast arpeggios are written as the chord they outline." />
+        <TextBlock Classes="hint" Margin="0,8,0,0">
+          <Run Text="Dynamics: " /><Run Text="{Binding DynamicsText}" />
+        </TextBlock>
+        <Slider Minimum="0" Maximum="21" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding Dynamics}" />
+        <CheckBox Content="Two staves for very wide parts" IsChecked="{Binding AutoGrandStaff}"
+                  ToolTip.Tip="When Staff is Auto, a part that jumps between bass and melody gets treble and bass staves." />
+
+        <TextBlock Text="Rhythm grid" Classes="h" />
+        <TextBlock Text="The step is the shortest beat-unit most notes start on. If the bars look wrong or the fit is poor, type a step or try a suggestion." Classes="hint" />
+        <Grid ColumnDefinitions="*,140" RowDefinitions="Auto,Auto,Auto,Auto,Auto" Margin="0,6,0,0">
+          <CheckBox Content="Find the step" IsChecked="{Binding AutoGrid}"
+                    ToolTip.Tip="On: the step is detected for each song (shown in the box). Typing in the box turns this off." />
+          <TextBlock Grid.Row="1" Text="Step (frames)" VerticalAlignment="Center" Margin="0,6,0,0" />
+          <NumericUpDown Grid.Row="1" Grid.Column="1" Value="{Binding GridFrames}" Minimum="1" Maximum="64" Increment="0.5" FormatString="0.###" Margin="0,6,0,0" />
+          <TextBlock Grid.Row="2" Text="Steps per beat" VerticalAlignment="Center" Margin="0,6,0,0" />
+          <ComboBox Grid.Row="2" Grid.Column="1" ItemsSource="{x:Static local:MainViewModel.UnitsPerBeatChoices}"
+                    SelectedIndex="{Binding UnitsPerBeat}" HorizontalAlignment="Stretch" Margin="0,6,0,0" />
+          <TextBlock Grid.Row="3" Text="Time signature" VerticalAlignment="Center" Margin="0,6,0,0" />
+          <ComboBox Grid.Row="3" Grid.Column="1" ItemsSource="{x:Static local:MainViewModel.BeatChoices}"
+                    SelectedIndex="{Binding Beats}" HorizontalAlignment="Stretch" Margin="0,6,0,0" />
+          <TextBlock Grid.Row="4" Text="Bar lines start at step" VerticalAlignment="Center" Margin="0,6,0,0"
+                     ToolTip.Tip="Shows where the converter put the first bar line. Change it to shift every bar line." />
+          <NumericUpDown Grid.Row="4" Grid.Column="1" Value="{Binding BarOffset}" Minimum="0" Maximum="63" Increment="1" FormatString="0"
+                         Margin="0,6,0,0" />
+        </Grid>
+        <TextBlock Text="Other steps to try (fit):" Classes="hint" Margin="0,8,0,4" IsVisible="{Binding HasSuggestions}" />
+        <ItemsControl ItemsSource="{Binding Suggestions}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <Button Content="{Binding Label}" Command="{Binding Apply}" Margin="0,0,6,6" Padding="8,3" FontSize="12" />
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <Button Content="Back to automatic" Click="OnAutoGrid" Margin="0,4,0,0" FontSize="12" Padding="8,3"
+                ToolTip.Tip="Detect the step, time signature and bar lines again." />
+
+        <TextBlock Text="MIDI (as played)" Classes="h" />
+        <CheckBox Content="Vibrato and slides as pitch bend" IsChecked="{Binding PitchBend}" />
+        <CheckBox Content="Volume changes as expression (CC11)" IsChecked="{Binding Expression}" />
+      </StackPanel>
+    </ScrollViewer>
+
+    <!-- Channels and preview -->
+    <Grid RowDefinitions="Auto,Auto,Auto,*">
+      <TextBlock Text="Channels" Classes="h" Margin="0,0,0,6" />
+      <Grid Grid.Row="1" ColumnDefinitions="18,140,70,70,140,*" Margin="0,0,0,4">
+        <TextBlock Grid.Column="1" Text="Channel" Classes="hint" />
+        <TextBlock Grid.Column="2" Text="MIDI" Classes="hint" />
+        <TextBlock Grid.Column="3" Text="Score" Classes="hint" />
+        <TextBlock Grid.Column="4" Text="Staff" Classes="hint" />
+      </Grid>
+      <ItemsControl Grid.Row="2" ItemsSource="{Binding Channels}">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate>
+            <Grid ColumnDefinitions="18,140,70,70,140,*" Margin="0,1">
+              <Border Width="10" Height="10" CornerRadius="2" Background="{Binding Color}" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="1" Text="{Binding Name}" VerticalAlignment="Center" />
+              <CheckBox Grid.Column="2" IsChecked="{Binding InMidi}" />
+              <CheckBox Grid.Column="3" IsChecked="{Binding InSheet}" />
+              <ComboBox Grid.Column="4" ItemsSource="{x:Static local:ChannelRow.StaffChoices}" SelectedIndex="{Binding Staff}"
+                        IsEnabled="{Binding CanChooseStaff}" HorizontalAlignment="Stretch" Margin="0,0,8,0" />
+              <TextBlock Grid.Column="5" Text="{Binding Info}" Classes="hint" VerticalAlignment="Center" />
+            </Grid>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+      <DockPanel Grid.Row="3" Margin="0,10,0,0">
+        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="Preview" Classes="h" Margin="0" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="Zoom" Classes="hint" VerticalAlignment="Center" />
+              <Slider Name="ZoomSlider" Width="140" Minimum="20" Maximum="400" Value="80" />
+            </StackPanel>
+          </Grid>
+          <TextBlock Text="{Binding Detected}" Classes="hint" />
+          <TextBlock Text="Outlines are the notes as played; filled blocks are the notes as written. Bar numbers run along the top." Classes="hint" />
+        </StackPanel>
+        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+          <local:PianoRoll Name="Roll" Analysis="{Binding Analysis}" PixelsPerSecond="{Binding #ZoomSlider.Value}" HorizontalAlignment="Left" />
+        </ScrollViewer>
+      </DockPanel>
+    </Grid>
+  </DockPanel>
+</Window>

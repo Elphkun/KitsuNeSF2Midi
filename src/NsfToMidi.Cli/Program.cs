@@ -1,9 +1,19 @@
 using System.Globalization;
 using NsfToMidi.Core.Conversion;
+using NsfToMidi.Core.Notation;
 using NsfToMidi.Core.Nsf;
 
 // nsf2midi command line tool.
 //   nsf2midi convert <file.nsf> [--song N | --all] [--seconds S] [--out file.mid|folder] [--no-bend] [--no-expression]
+//                    [--sheet] [--grid F] [--units-per-beat N] [--beats N] [--bar-offset N]
+//     --sheet also writes "<name>.musicxml" and "<name> (quantized).mid" for notation software.
+//     --grid F forces the grid step to F frames, --units-per-beat how many steps make a quarter,
+//     --beats the beats per bar, --bar-offset which step a bar starts on.
+//     --meter N/D                          force the time signature, e.g. 3/4, 6/8, 12/8.
+//     --detail readable|balanced|detailed  how many marks the score gets (default balanced;
+//                                          detailed also writes trills out note by note).
+//     --arpeggios chord|last               fast arpeggios as chords, or just the note they land on.
+//     --staff auto|single                  single = never split a part onto two staves.
 //   nsf2midi info  <file.nsf>
 //   nsf2midi log   <file.nsf> [--song N] [--seconds S]      raw register writes
 //   nsf2midi notes <file.nsf> [--song N] [--seconds S]      per-frame decoded pitches
@@ -20,8 +30,12 @@ string command = args[0].ToLowerInvariant();
 string path = args[1];
 int? songArg = null;
 double? secondsArg = null;
-bool pal = false, all = false, bend = true, expression = true;
+bool pal = false, all = false, bend = true, expression = true, sheet = false;
+double? gridFrames = null;
+int? unitsPerBeat = null, beatsPerBar = null, barOffset = null;
+int beatType = 4;
 string? outPath = null;
+string detail = "balanced", arpeggios = "chord", staffArg = "auto";
 
 for (int i = 2; i < args.Length; i++)
 {
@@ -32,6 +46,22 @@ for (int i = 2; i < args.Length; i++)
         case "--all": all = true; break;
         case "--no-bend": bend = false; break;
         case "--no-expression": expression = false; break;
+        case "--sheet": sheet = true; break;
+        case "--grid": gridFrames = double.Parse(args[++i], CultureInfo.InvariantCulture); break;
+        case "--units-per-beat": unitsPerBeat = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+        case "--beats": beatsPerBar = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+        case "--meter":
+        {
+            var parts = args[++i].Split('/');
+            beatsPerBar = int.Parse(parts[0], CultureInfo.InvariantCulture);
+            beatType = parts.Length > 1 ? int.Parse(parts[1], CultureInfo.InvariantCulture) : 4;
+            if (beatType is not (4 or 8)) { Console.Error.WriteLine("--meter: the bottom number must be 4 or 8"); return 1; }
+            break;
+        }
+        case "--bar-offset": barOffset = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+        case "--detail": detail = args[++i].ToLowerInvariant(); break;
+        case "--arpeggios": arpeggios = args[++i].ToLowerInvariant(); break;
+        case "--staff": staffArg = args[++i].ToLowerInvariant(); break;
         case "--pal": pal = true; break;
         case "--out": outPath = args[++i]; break;
         default: Console.Error.WriteLine($"Unknown option {args[i]}"); return 1;
@@ -60,8 +90,27 @@ switch (command)
 {
     case "convert":
     {
-        var converter = new MidiConverter(new ConversionOptions { PitchBend = bend, Expression = expression });
-        var player = new NsfPlayer(nsf);
+        var settings = new ExportSettings
+        {
+            Seconds = seconds,
+            Pal = pal,
+            Midi = new ConversionOptions { PitchBend = bend, Expression = expression },
+            Sheet = new Quantizer.Options
+            {
+                UnitFrames = gridFrames, UnitsPerQuarter = unitsPerBeat, BeatsPerBar = beatsPerBar, BeatType = beatType, BarPhase = barOffset,
+                Arpeggios = arpeggios == "last" ? ArpeggioStyle.LastNote : ArpeggioStyle.Chord,
+                Trills = detail != "detailed",
+            },
+            Notation = detail switch
+            {
+                "readable" => NotationOptions.Readable,
+                "detailed" => NotationOptions.Detailed,
+                _ => NotationOptions.Balanced,
+            },
+            WriteMusicXml = sheet,
+            WriteQuantizedMidi = sheet,
+        };
+        settings.Notation.AutoGrandStaff = staffArg != "single";
         string baseName = Path.GetFileNameWithoutExtension(path);
         var songs = all ? Enumerable.Range(0, nsf.TotalSongs) : new[] { song };
 
@@ -72,10 +121,23 @@ switch (command)
                 target = Path.Combine(outPath ?? Path.GetDirectoryName(Path.GetFullPath(path))!, $"{baseName} - {s + 1:D2}.mid");
             else
                 target = outPath ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, $"{baseName} - {s + 1:D2}.mid");
+            string stem = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(target))!, Path.GetFileNameWithoutExtension(target));
 
-            var log = player.Run(s, FramesFor(seconds), pal);
-            var results = converter.Convert(log, $"{nsf.Title} - song {s + 1}", target);
-            Console.WriteLine($"Song {s + 1}: {string.Join(", ", results.Select(r => $"{r.Name} {r.NoteCount}"))} -> {target}");
+            var a = SongExporter.Analyze(nsf, s, settings);
+            SongExporter.Export(nsf, a, stem, settings);
+            var results = new MidiConverter(settings.Midi).BuildTracks(a.Notes, "").Results;
+            Console.WriteLine($"Song {s + 1}: {string.Join(", ", results.Select(r => $"{r.Name} {r.NoteCount}"))} -> {stem}.mid");
+
+            if (sheet)
+            {
+                var q = a.Sheet;
+                string keyName = SongExporter.KeyName(q.KeyFifths, q.KeyIsMinor);
+                Console.WriteLine($"  Sheet: {q.Grid}, key {keyName}, {q.OffGridNotes} notes off the grid -> {stem}.musicxml");
+                if (q.MeterScores != null)
+                    Console.WriteLine($"  Meter: {q.Grid.Meter} sensed (repetition by bar length: {string.Join(", ", q.MeterScores.OrderBy(k => k.Key).Select(k => $"{k.Key}={k.Value:F2}"))})");
+                if (q.Grid.Fit < 0.85)
+                    Console.WriteLine("  Warning: the grid fits poorly. The tempo may change mid-song; try --grid to force a step.");
+            }
         }
         return 0;
     }
@@ -117,11 +179,17 @@ switch (command)
         }
         else
         {
-            Console.WriteLine($"{"frame",6}  {"pulse1",-12}{"pulse2",-12}{"triangle",-12}{"noise",-8}dpcm");
+            var decoded = ApuFrameDecoder.Decode(log).ToList();
+            bool vrc6 = decoded.Count > 0 && decoded[0].Vrc6 != null;
+            Console.WriteLine($"{"frame",6}  {"pulse1",-12}{"pulse2",-12}{"triangle",-12}{"noise",-8}{"dpcm",-6}" +
+                              (vrc6 ? $"{"vrc6 p1",-12}{"vrc6 p2",-12}saw" : ""));
             string prev = "";
-            foreach (var fr in ApuFrameDecoder.Decode(log))
+            foreach (var fr in decoded)
             {
-                string row = $"{Pulse(fr.Pulse1, log.CpuClock),-12}{Pulse(fr.Pulse2, log.CpuClock),-12}{Tri(fr.Triangle, log.CpuClock),-12}{Noise(fr.Noise),-8}{(fr.DpcmStarted ? "hit" : "")}";
+                string row = $"{Pulse(fr.Pulse1, log.CpuClock),-12}{Pulse(fr.Pulse2, log.CpuClock),-12}{Tri(fr.Triangle, log.CpuClock),-12}{Noise(fr.Noise),-8}{(fr.DpcmStarted ? "hit" : ""),-6}";
+                if (fr.Vrc6 is { } v)
+                    row += $"{Pulse(v.Pulse1, log.CpuClock),-12}{Pulse(v.Pulse2, log.CpuClock),-12}" +
+                           (v.Saw.Audible ? $"{ApuFrameDecoder.NoteName(ApuFrameDecoder.MidiNote(ApuFrameDecoder.SawFrequency(v.Saw.Period, log.CpuClock)))} v{v.Saw.Volume}" : "-");
                 if (row != prev) Console.WriteLine($"{fr.Frame,6}  {row}");
                 prev = row;
             }

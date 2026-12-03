@@ -5,23 +5,52 @@ cleanup pass for sheet music (planned).
 
 ## Status
 
-Steps 1 and 2 of 4 are done.
+Steps 1 to 4 are done, and the GUI is up (step 5).
 
 1. **NSF player core** (done). Parses NSF headers, emulates the 6502 with bankswitching,
    runs INIT/PLAY each frame, and logs every sound register write.
 2. **MIDI conversion** (done). Models the APU's envelopes, length counters, triangle linear
    counter and sweep units, then turns each channel into MIDI notes.
-3. **Cleanup / quantize pass** for notation software.
-4. **VRC6 expansion audio, then a GUI.**
+3. **Cleanup for sheet music** (done). Finds the beat grid, quantizes, simplifies, and
+   writes MusicXML plus a quantized MIDI.
+4. **VRC6 expansion audio** (done). Konami's VRC6 chip (Akumajou Densetsu,
+   Madara, Esper Dream 2) adds two pulse channels with 8 duty settings and a sawtooth.
+   They have no envelopes, so the register values are what you hear.
+
+5. **GUI** (first version). See below.
+
+## The app (`NsfToMidiGui`)
+
+Set `NsfToMidi.Gui` as the startup project and run it (Avalonia, so it also runs on
+macOS and Linux). Open an NSF with the button or drop it on the window.
+
+- **Songs:** click one to preview it; checked songs are exported. Length and PAL timing
+  apply to every song.
+- **Channels:** for each channel, whether it goes into the MIDI and into the score, and
+  its staff: Auto, treble, treble 8va, bass, or a grand staff (treble and bass, split at
+  middle C). The note next to it says what Auto picked.
+- **Score detail:** Readable / Balanced / Detailed presets, or set each one yourself:
+  grace notes, slide marks, arpeggios as chords or the landing note, how smoothed the
+  dynamics are, and whether Auto may use two staves.
+- **Rhythm grid:** force the step, steps per beat, time signature and bar offset when the
+  detection is wrong for a song.
+- **MIDI (as played):** pitch bend and CC11 expression on or off.
+- **Preview:** a piano roll of the selected song. Outlines are the notes as played, filled
+  blocks are the notes as they'll be written, so you can see what quantizing did. It
+  updates as you change settings.
+- **Open score** opens the current song in your notation app (whatever opens .musicxml),
+  and **Listen** plays a rough audio preview.
 
 ## Projects
 
 - `src/NsfToMidi.Core`: the library.
+- `src/NsfToMidi.Gui`: the desktop app (Avalonia 11).
   - `Emulation/`: the 6502 CPU.
   - `Nsf/`: NSF loading, the player, frame decoding, the WAV preview.
   - `Apu/`: the sound chip register model (envelopes, counters, sweep, frame counter).
   - `Conversion/`: note extraction and MIDI conversion.
   - `Midi/`: a small Standard MIDI File writer.
+  - `Notation/`: beat grid detection, quantizing, key finding, MusicXML and quantized MIDI.
 - `src/NsfToMidi.Cli`: the `nsf2midi` command line tool.
 - `tests/NsfToMidi.Tests`: xUnit tests. The CPU is checked instruction by instruction
   against the standard `nestest` log, and every song in `test-files/` is smoke tested.
@@ -33,6 +62,7 @@ Songs are numbered from 1.
 ```
 nsf2midi convert "test-files\Mega_Man_2.nsf" --song 2 --seconds 120
 nsf2midi convert "test-files\Mega_Man_2.nsf" --all --out C:\some\folder
+nsf2midi convert "test-files\Mega_Man_2.nsf" --song 3 --seconds 60 --sheet
 nsf2midi info  "test-files\Mega_Man_2.nsf"
 nsf2midi notes "test-files\Mega_Man_2.nsf" --song 2 --seconds 10
 nsf2midi log   "test-files\Mega_Man_2.nsf" --song 2 --seconds 2
@@ -41,6 +71,7 @@ nsf2midi wav   "test-files\Mega_Man_2.nsf" --song 2 --seconds 30 --out preview.w
 
 - `convert` writes MIDI (default 120 seconds per song, since NSFs don't store song length).
   `--no-bend` drops pitch bend, `--no-expression` drops volume changes inside notes.
+  `--sheet` also writes `<name>.musicxml` and `<name> (quantized).mid` (see below).
 - `info` prints the header.
 - `notes` prints what each channel plays, frame by frame (only rows that change).
   Pitches show cents off, e.g. `A#4-7` is 7 cents flat (vibrato shows up this way).
@@ -58,6 +89,9 @@ Project Properties > Debug > Command line arguments.
 | Pulse 1 | 1 | 81 Square Lead | |
 | Pulse 2 | 2 | 81 Square Lead | |
 | Triangle | 3 | 34 Fingered Bass | |
+| VRC6 Pulse 1 | 4 | 81 Square Lead | only for VRC6 songs |
+| VRC6 Pulse 2 | 5 | 81 Square Lead | only for VRC6 songs |
+| Sawtooth | 6 | 82 Saw Lead | VRC6; loudness comes from the accumulator rate (42 = full) |
 | Noise | 10 (drums) | | hi-hat / snare / kick by noise pitch, cowbell for metallic mode |
 | DPCM | 10 (drums) | | each distinct sample gets its own drum key |
 
@@ -75,6 +109,42 @@ channel whose driver restarts on most frames anyway. Noise hits follow the same 
 minus restarts, so a rattle that changes noise pitch while fading stays one hit. Fast
 runs of tiny steps in one direction (hardware sweeps, triangle kick drums) are merged
 back into one bending note.
+
+## Sheet music (`--sheet`)
+
+1. **Beat grid.** NES drivers move in rows of N frames (N can be fractional, e.g. 6.5,
+   when a driver uses a tempo accumulator). The converter finds the step that the most
+   note starts land on, picks the note value that gives a tempo between 60 and 200 BPM,
+   and places bar lines where the strongest notes fall.
+2. **Quantize.** Note starts and lengths snap to the grid; each channel is one voice.
+3. **Simplify.** Vibrato and envelopes are dropped. Sweeps become falloff/doit marks
+   (written at the pitch they start from), slides into a note become scoop/plop. Short
+   notes leading into a held note become grace notes; fast arpeggios become chords; fast
+   two-note warbles become one note with a trill mark.
+   Loudness becomes dynamics (pp to ff), smoothed so echoes don't add markings.
+4. **Meter.** Music repeats in whole bars, so the converter checks how often notes come
+   back 2, 3, 4, 5, 6 and 7 beats later (and at multiples of those). The bar length the
+   music repeats at best is the time signature: 4/4 by default, 3/4 or 5/4 or 7/4 only
+   when that length is clearly stronger. Bar lines are then placed for that meter.
+   One meter per song; mid-song changes aren't detected.
+5. **Write.** MusicXML 4.0 with one part per channel, key signature from key finding,
+   accidentals spelled from the key and the line (F# not Gb as G minor's leading tone,
+   C# rising to D, Ab falling to G), each part in whichever clef needs fewer ledger lines,
+   drum staves for noise and DPCM. The quantized MIDI has the real tempo, no bends.
+
+The summary line shows the tempo, grid and fit. If the fit is poor (the song changes tempo,
+or the driver's timing wobbles), or the bars are shifted, override the guesses:
+
+- `--grid F` forces the step to F frames (e.g. `--grid 6.5`).
+- `--units-per-beat N` sets how many steps make a quarter note (4 = steps are sixteenths).
+- `--beats N` sets beats per bar, or `--meter 6/8` (also 9/8, 12/8, or any N/4) sets the whole time signature.
+- `--bar-offset N` moves the bar lines by N steps.
+- `--detail readable|balanced|detailed` sets how many marks the score gets.
+- `--arpeggios chord|last` writes fast arpeggios as chords, or just the note they land on.
+- `--staff single` keeps every part on one staff (by default very wide parts get two).
+
+Things that still need a human: pulse channels used as drums (Castlevania 3 does this),
+tempo changes mid-song, triplets, and anything Maniac Mansion does.
 
 ## Test files
 

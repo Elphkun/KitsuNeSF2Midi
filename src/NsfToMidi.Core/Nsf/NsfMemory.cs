@@ -101,7 +101,7 @@ public sealed class NsfMemory : IBus
     private bool IsExpansionRegister(ushort a)
     {
         var chips = _nsf.Chips;
-        if (chips.HasFlag(ExpansionChips.Vrc6) && a >= 0x9000 && a <= 0xB002 && (a & 0x0FFF) <= 2) return true;
+        if (chips.HasFlag(ExpansionChips.Vrc6) && Apu.Vrc6Model.IsRegister(a)) return true;
         if (chips.HasFlag(ExpansionChips.Vrc7) && (a == 0x9010 || a == 0x9030)) return true;
         if (chips.HasFlag(ExpansionChips.Fds) && a >= 0x4040 && a <= 0x408A) return true;
         if (chips.HasFlag(ExpansionChips.Mmc5) && a >= 0x5000 && a <= 0x5015) return true;

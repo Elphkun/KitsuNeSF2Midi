@@ -1,7 +1,7 @@
 namespace NsfToMidi.Core.Nsf;
 
 /// <summary>
-/// A rough 2A03 synth that renders decoded frames to a WAV file, so you can listen and
+/// A rough 2A03 (and VRC6) synth that renders decoded frames to a WAV file, so you can listen and
 /// check the player is reading the music correctly. Not a sound-accurate emulator:
 /// DPCM samples are ignored, and changes land on a 240 Hz grid.
 /// </summary>
@@ -25,7 +25,7 @@ public static class PreviewSynth
         var pcm = new short[frames.Count * samplesPerFrame];
         double cpuPerSample = log.CpuClock / sampleRate;
 
-        double p1 = 0, p2 = 0, tri = 0, noiseAcc = 0;
+        double p1 = 0, p2 = 0, tri = 0, noiseAcc = 0, v1 = 0, v2 = 0, saw = 0;
         int lfsr = 1;
         int n = 0;
 
@@ -63,7 +63,21 @@ public static class PreviewSynth
                 double pulseOut = pulseSum == 0 ? 0 : 95.88 / (8128.0 / pulseSum + 100);
                 double tnd = outTri / 8227.0 + outNoise / 12241.0;
                 double tndOut = tnd == 0 ? 0 : 159.79 / (1.0 / tnd + 100);
-                pcm[n] = (short)Math.Clamp((pulseOut + tndOut) * 40000 - 8000, short.MinValue, short.MaxValue);
+                // VRC6 is mixed linearly; a full-volume VRC6 pulse is about as loud as a 2A03 pulse.
+                double vrc6Out = 0;
+                if (f.Vrc6 is { } v)
+                {
+                    double a = Vrc6Pulse(v.Pulse1, ref v1, cpuPerSample) + Vrc6Pulse(v.Pulse2, ref v2, cpuPerSample);
+                    if (v.Saw.Audible)
+                    {
+                        // Seven accumulator steps per cycle; output is the top 5 bits of an 8-bit sum.
+                        saw = (saw + cpuPerSample / (14.0 * (v.Saw.Period + 1))) % 1.0;
+                        int acc = (Math.Min((int)(saw * 7), 6) * v.Saw.Duty) & 0xFF;
+                        a += (acc >> 3) / 2.0;
+                    }
+                    vrc6Out = a * 0.0076;
+                }
+                pcm[n] = (short)Math.Clamp((pulseOut + tndOut + vrc6Out) * 40000 - 8000, short.MinValue, short.MaxValue);
             }
         }
 
@@ -73,6 +87,13 @@ public static class PreviewSynth
         w.Write(sampleRate); w.Write(sampleRate * 2); w.Write((short)2); w.Write((short)16);
         w.Write("data"u8); w.Write(pcm.Length * 2);
         foreach (var v in pcm) w.Write(v);
+    }
+
+    private static double Vrc6Pulse(ChannelState c, ref double phase, double cpuPerSample)
+    {
+        if (!c.Audible) return 0;
+        phase = (phase + cpuPerSample / (16.0 * (c.Period + 1))) % 1.0;
+        return (int)(phase * 16) <= c.Duty ? c.Volume : 0;
     }
 
     private static double Pulse(ChannelState c, ref double phase, double cpuPerSample)

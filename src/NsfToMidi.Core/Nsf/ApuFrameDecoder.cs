@@ -10,12 +10,18 @@ namespace NsfToMidi.Core.Nsf;
 /// <param name="Retriggered">The note was restarted since the previous sample.</param>
 public readonly record struct ChannelState(bool Audible, int Period, int Volume, int Duty, bool Retriggered = false);
 
+/// <summary>The three VRC6 channels. Pulse duty is 0-7; the saw's Volume is scaled to 0-15.</summary>
+public sealed record Vrc6State(ChannelState Pulse1, ChannelState Pulse2, ChannelState Saw);
+
 /// <summary>Snapshot of the 2A03 channels at one sample point.</summary>
 /// <param name="Frame">Play frame this sample falls in.</param>
 /// <param name="Seconds">Time since the first PLAY call.</param>
 /// <param name="DmcTriggers">DPCM samples that started since the previous snapshot.</param>
 public sealed record ApuFrame(int Frame, double Seconds, ChannelState Pulse1, ChannelState Pulse2, ChannelState Triangle, ChannelState Noise, IReadOnlyList<DmcTrigger> DmcTriggers)
 {
+    /// <summary>VRC6 channels, when the song uses that chip (null otherwise).</summary>
+    public Vrc6State? Vrc6 { get; init; }
+
     public bool DpcmStarted => DmcTriggers.Count > 0;
 }
 
@@ -33,6 +39,8 @@ public static class ApuFrameDecoder
         apu.Write(0x4015, 0x0F, 0);
         apu.Write(0x4017, 0x40, 0);
         var writes = log.Writes;
+        bool hasVrc6 = writes.Any(w => w.Address >= 0x9000 && Vrc6Model.IsRegister(w.Address));
+        var vrc6 = new Vrc6Model();
         int i = 0;
         int total = log.Frames * samplesPerFrame;
         double step = log.CyclesPerFrame / samplesPerFrame;
@@ -44,6 +52,7 @@ public static class ApuFrameDecoder
             {
                 var w = writes[i++];
                 if (w.Address >= 0x4000 && w.Address <= 0x4017) apu.Write(w.Address, w.Value, w.Time);
+                else if (hasVrc6 && Vrc6Model.IsRegister(w.Address)) vrc6.Write(w.Address, w.Value);
             }
             apu.AdvanceTo(t);
 
@@ -55,11 +64,29 @@ public static class ApuFrameDecoder
                 new ChannelState(p2.Audible, p2.Period, p2.Audible ? p2.Envelope.Volume : 0, p2.Duty, p2.Retriggered),
                 new ChannelState(tri.Audible, tri.Period, tri.Audible ? 15 : 0, 0, tri.Retriggered),
                 new ChannelState(noi.Audible, noi.PeriodIndex, noi.Audible ? noi.Envelope.Volume : 0, noi.ShortMode ? 1 : 0, noi.Retriggered),
-                apu.TakeDmcTriggers());
+                apu.TakeDmcTriggers())
+            {
+                Vrc6 = hasVrc6 ? Vrc6Snapshot(vrc6) : null,
+            };
             p1.Retriggered = p2.Retriggered = tri.Retriggered = noi.Retriggered = false;
             yield return frame;
         }
     }
+
+    private static Vrc6State Vrc6Snapshot(Vrc6Model v)
+    {
+        ChannelState P(Vrc6Pulse p)
+        {
+            bool on = p.Audible && !v.Halted;
+            return new ChannelState(on, v.EffectivePeriod(p.Period), on ? p.Volume : 0, p.Duty);
+        }
+        bool sawOn = v.Saw.Audible && !v.Halted;
+        return new Vrc6State(P(v.Pulse1), P(v.Pulse2),
+            new ChannelState(sawOn, v.EffectivePeriod(v.Saw.Period), sawOn ? v.Saw.Volume : 0, v.Saw.Rate));
+    }
+
+    /// <summary>Frequency in Hz of a VRC6 sawtooth period (the saw steps 7 times per cycle, each 2 clocks).</summary>
+    public static double SawFrequency(int period, double cpuClock = NsfPlayer.NtscCpuClock) => cpuClock / (14.0 * (period + 1));
 
     /// <summary>Frequency in Hz of a pulse channel period.</summary>
     public static double PulseFrequency(int period, double cpuClock = NsfPlayer.NtscCpuClock) => cpuClock / (16.0 * (period + 1));

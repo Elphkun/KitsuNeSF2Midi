@@ -1,0 +1,133 @@
+using System.Xml;
+using NsfToMidi.Core.Conversion;
+using NsfToMidi.Core.Notation;
+using NsfToMidi.Core.Nsf;
+
+namespace NsfToMidi.Tests;
+
+public class NotationTests
+{
+    private const double Fps = 60.0988;
+
+    [Theory]
+    [InlineData(6.0)]
+    [InlineData(6.5)]   // fractional tempo: rows land on 6 or 7 frames
+    [InlineData(8.0)]
+    public void FindsTheDriverStep(double framesPerRow)
+    {
+        // Onsets on every row, rounded to whole frames like a real driver.
+        var onsets = Enumerable.Range(0, 200)
+            .Select(i => new Onset(Math.Round(i * framesPerRow) / Fps, i % 4 == 0 ? 1.0 : 0.5))
+            .ToList();
+        var grid = BeatGrid.Detect(onsets, Fps);
+        // The detected step may be a divisor of the row (a finer grid), never something unrelated.
+        double ratio = framesPerRow / grid.UnitFrames;
+        Assert.True(Math.Abs(ratio - Math.Round(ratio)) < 0.01, $"step {grid.UnitFrames:F3} for rows of {framesPerRow}");
+        Assert.True(grid.Fit > 0.95);
+    }
+
+    [Fact]
+    public void WritesWellFormedMusicXmlWithFullBars() => CheckFullBars(null, 4);
+
+    [Theory]
+    [InlineData(6, 8)]
+    [InlineData(12, 8)]
+    [InlineData(9, 8)]
+    public void CompoundMetersFillTheirBars(int beats, int beatType) => CheckFullBars(beats, beatType);
+
+    private static void CheckFullBars(int? beats, int beatType)
+    {
+        string path = Path.Combine(FindTestFiles(), "Mega_Man_2.nsf");
+        if (!File.Exists(path)) return;
+        var log = new NsfPlayer(NsfFile.Load(path)).Run(2, 60 * 20);
+        var song = Quantizer.Quantize(new MidiConverter().ExtractNotes(log), "test", "",
+            new Quantizer.Options { BeatsPerBar = beats, BeatType = beatType });
+        if (beats != null) Assert.Equal($"{beats}/{beatType}", song.Grid.Meter);
+
+        string xmlPath = Path.GetTempFileName();
+        MusicXmlWriter.Write(song, xmlPath);
+        var doc = new XmlDocument { XmlResolver = null };
+        doc.Load(XmlReader.Create(xmlPath, new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore }));
+
+        int barLength = song.Grid.UnitsPerBar;
+        foreach (XmlElement measure in doc.GetElementsByTagName("measure"))
+        {
+            // Each staff (of a grand staff, too) fills the bar exactly.
+            var totals = new Dictionary<string, int>();
+            foreach (XmlElement note in measure.GetElementsByTagName("note"))
+            {
+                if (note["chord"] != null || note["grace"] != null) continue;
+                string staff = note["staff"]?.InnerText ?? "1";
+                totals[staff] = totals.GetValueOrDefault(staff) + int.Parse(note["duration"]!.InnerText);
+            }
+            foreach (var total in totals.Values) Assert.Equal(barLength, total);
+        }
+        File.Delete(xmlPath);
+    }
+
+    [Fact]
+    public void ExporterHonoursReadableSettings()
+    {
+        string path = Path.Combine(FindTestFiles(), "Mega_Man_2.nsf");
+        if (!File.Exists(path)) return;
+        var nsf = NsfFile.Load(path);
+        var settings = new ExportSettings { Seconds = 20, Notation = NotationOptions.Readable };
+        settings.SheetExclude.Add("Noise");
+        settings.Staves["Pulse 1"] = StaffMode.Grand;
+        var a = SongExporter.Analyze(nsf, 2, settings);
+        Assert.DoesNotContain(a.Sheet.Parts, p => p.Name == "Noise");
+
+        string stem = Path.Combine(Path.GetTempPath(), "nsf2midi-export-test");
+        var files = SongExporter.Export(nsf, a, stem, settings);
+        Assert.Equal(3, files.Count);
+        string xml = File.ReadAllText(stem + ".musicxml");
+        Assert.DoesNotContain("<grace", xml);
+        Assert.Contains("<staves>2</staves>", xml);
+        foreach (var f in files) File.Delete(f);
+    }
+
+    [Fact]
+    public void FastWarbleBecomesTrill()
+    {
+        // D5 / D#5 every three frames for 24 frames, then a held A4.
+        var notes = new List<ExtractedNote>();
+        for (int i = 0; i < 8; i++)
+            notes.Add(new ExtractedNote { Start = i * 0.05, End = (i + 1) * 0.05, Key = i % 2 == 0 ? 74 : 75, PeakVolume = 15 });
+        notes.Add(new ExtractedNote { Start = 0.4, End = 0.8, Key = 69, PeakVolume = 15 });
+        var trills = new Dictionary<ExtractedNote, int>();
+        var result = Quantizer.CollapseTrills(notes, trills);
+        Assert.Equal(2, result.Count);
+        Assert.Equal(74, result[0].Key);
+        Assert.Equal(75, trills[result[0]]);
+        Assert.Equal(0.4, result[0].End, 3);
+    }
+
+    [Fact]
+    public void TrillAccidentalFollowsKey()
+    {
+        var sp = new PitchSpeller(0, true);              // A minor
+        var d = sp.Spell(74);                             // D5
+        Assert.Equal("flat", sp.TrillAccidental(d, 74, 75));   // D to Eb
+        Assert.Null(sp.TrillAccidental(d, 74, 76));            // D to E: in the key
+    }
+
+    [Fact]
+    public void GluedStepsAreSplitWhenTheyFitPoorly()
+    {
+        // Maniac Mansion song 3 moves in rows of about 6.32 frames; the coarse scan alone
+        // used to pick three rows glued together (18.95 frames, 81% fit).
+        string path = Path.Combine(FindTestFiles(), "Maniac_Mansion.nsf");
+        if (!File.Exists(path)) return;
+        var a = SongExporter.Analyze(NsfFile.Load(path), 2, new ExportSettings { Seconds = 120 });
+        Assert.InRange(a.Sheet.Grid.UnitFrames, 6.2, 6.4);
+        Assert.True(a.Sheet.Grid.Fit >= 0.9);
+        Assert.NotEmpty(a.Sheet.Grid.Alternatives);
+    }
+
+    private static string FindTestFiles()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "NsfToMidi.sln"))) dir = dir.Parent;
+        return Path.Combine(dir?.FullName ?? ".", "test-files");
+    }
+}

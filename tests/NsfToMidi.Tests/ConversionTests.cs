@@ -92,4 +92,63 @@ public class ConversionTests
         Assert.Equal("MTrk"u8.ToArray(), b[14..18]);
         Assert.Equal(new byte[] { 0x00, 0xFF, 0x2F, 0x00 }, b[^4..]);
     }
+
+    [Fact]
+    public void Vrc6RegistersDecode()
+    {
+        var v = new Vrc6Model();
+        v.Write(0x9000, 0x7A);  // duty 7, volume 10
+        v.Write(0x9001, 0xFD);
+        v.Write(0x9002, 0x80);  // enable, period $0FD (A4 on a pulse)
+        v.Write(0xB000, 0x2A);  // rate 42: full clean volume
+        v.Write(0xB001, 0x00);
+        v.Write(0xB002, 0x81);
+        Assert.True(v.Pulse1.Audible);
+        Assert.Equal(0x0FD, v.Pulse1.Period);
+        Assert.Equal(7, v.Pulse1.Duty);
+        Assert.Equal(10, v.Pulse1.Volume);
+        Assert.Equal(15, v.Saw.Volume);
+        Assert.Equal(69, (int)Math.Round(ApuFrameDecoder.MidiNote(ApuFrameDecoder.PulseFrequency(0x0FD))));
+        v.Write(0x9000, 0xFA);  // constant ("digitized") mode: no tone
+        Assert.False(v.Pulse1.Audible);
+        v.Write(0x9003, 0x01);  // halt
+        Assert.True(v.Halted);
+    }
+
+    [Fact]
+    public void Vrc6SongGetsVrc6Channels()
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "test-files", "Akumajou_Densetsu_VRC6.nsf");
+        if (!File.Exists(path)) path = Path.Combine(FindRoot(), "test-files", "Akumajou_Densetsu_VRC6.nsf");
+        if (!File.Exists(path)) return;
+        var nsf = NsfFile.Load(path);
+        var log = new NsfPlayer(nsf).Run(1, 600, false);
+        var song = new MidiConverter().ExtractNotes(log);
+        var names = song.Tonal.Select(t => t.Name).ToList();
+        Assert.Contains("Sawtooth", names);
+        Assert.True(song.Tonal.Single(t => t.Name == "Sawtooth").Notes.Count > 20);
+        Assert.True(song.Tonal.Single(t => t.Name == "VRC6 Pulse 1").Notes.Count > 20);
+    }
+
+    [Theory]
+    [InlineData(-2, true, 66, null, "F", 1)]   // G minor: leading tone F#, not Gb
+    [InlineData(-2, true, 64, null, "E", 0)]   // G minor: raised 6th E natural
+    [InlineData(-2, true, 61, 62, "C", 1)]     // C# rising to D
+    [InlineData(-2, true, 68, 69, "G", 1)]     // G# rising to A
+    [InlineData(-2, true, 68, 67, "A", -1)]    // Ab falling to G
+    [InlineData(-2, true, 70, null, "B", -1)]  // Bb is in the key
+    [InlineData(0, false, 66, null, "F", 1)]   // C major default: sharps
+    [InlineData(-1, false, 71, null, "B", 0)]  // F major: B natural
+    public void SpellsLikeAMusician(int fifths, bool minor, int key, int? next, string step, int alter)
+    {
+        var (s, a, _) = new NsfToMidi.Core.Notation.PitchSpeller(fifths, minor).Spell(key, next);
+        Assert.Equal((step, alter), (s, a));
+    }
+
+    private static string FindRoot()
+    {
+        var d = new DirectoryInfo(AppContext.BaseDirectory);
+        while (d != null && !File.Exists(Path.Combine(d.FullName, "NsfToMidi.sln"))) d = d.Parent;
+        return d?.FullName ?? ".";
+    }
 }

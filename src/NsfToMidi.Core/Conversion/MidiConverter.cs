@@ -19,6 +19,10 @@ public sealed class ConversionOptions
     // General MIDI programs (0-based).
     public int PulseProgram { get; init; } = 80;     // Lead 1 (square)
     public int TriangleProgram { get; init; } = 33;  // Electric Bass (finger)
+    public int SawProgram { get; init; } = 81;       // Lead 2 (sawtooth)
+
+    /// <summary>Channels (by name, e.g. "Pulse 2") to leave out of the MIDI file.</summary>
+    public IReadOnlySet<string> ExcludeChannels { get; init; } = new HashSet<string>();
 
     /// <summary>Drum key for a noise hit: (period index 0-15, short mode) -> GM drum key.</summary>
     public Func<int, bool, int> NoiseDrumKey { get; init; } = DefaultNoiseKey;
@@ -35,6 +39,17 @@ public sealed class ConversionOptions
 /// <summary>What one channel produced, for summaries and later processing.</summary>
 public sealed record ChannelResult(string Name, int NoteCount);
 
+public sealed record TonalChannel(string Name, int MidiChannel, int Program, List<ExtractedNote> Notes);
+public sealed record DrumChannel(string Name, List<DrumHit> Hits, int DistinctSounds);
+
+/// <summary>All the notes found in a song, channel by channel.</summary>
+public sealed class SongNotes
+{
+    public double FrameRate { get; init; }
+    public List<TonalChannel> Tonal { get; } = new();
+    public List<DrumChannel> Drums { get; } = new();
+}
+
 /// <summary>Converts a song's sound log to a Standard MIDI File.</summary>
 public sealed class MidiConverter
 {
@@ -49,12 +64,18 @@ public sealed class MidiConverter
         return results;
     }
 
-    public (List<MidiTrack> Tracks, List<ChannelResult> Results) BuildTracks(SoundLog log, string title)
-    {
-        // Four samples per frame: the APU updates envelopes and counters 240 times a second.
-        var frames = ApuFrameDecoder.Decode(log, 4).ToList();
-        double clock = log.CpuClock;
+    public (List<MidiTrack> Tracks, List<ChannelResult> Results) BuildTracks(SoundLog log, string title) =>
+        BuildTracks(ExtractNotes(log), title);
 
+    public IReadOnlyList<ChannelResult> Convert(SongNotes song, string title, string outputPath)
+    {
+        var (tracks, results) = BuildTracks(song, title);
+        MidiWriter.Write(outputPath, tracks, _o.TicksPerQuarter);
+        return results;
+    }
+
+    public (List<MidiTrack> Tracks, List<ChannelResult> Results) BuildTracks(SongNotes song, string title)
+    {
         var tracks = new List<MidiTrack>();
         var results = new List<ChannelResult>();
 
@@ -63,24 +84,54 @@ public sealed class MidiConverter
         conductor.Events.Add(MidiEvent.TimeSignature(0, 4, 2));
         tracks.Add(conductor);
 
+        foreach (var c in song.Tonal)
+        {
+            if (_o.ExcludeChannels.Contains(c.Name)) continue;
+            tracks.Add(TonalTrack(c.Name, c.MidiChannel, c.Program, c.Notes));
+            results.Add(new ChannelResult(c.Name, c.Notes.Count));
+        }
+        foreach (var d in song.Drums)
+        {
+            if (d.Name == "DPCM" && d.Hits.Count == 0) continue;
+            if (_o.ExcludeChannels.Contains(d.Name)) continue;
+            tracks.Add(DrumTrack(d.Name, d.Hits));
+            results.Add(new ChannelResult(d.Name == "DPCM" ? $"DPCM ({d.DistinctSounds} samples)" : d.Name, d.Hits.Count));
+        }
+        return (tracks, results);
+    }
+
+    /// <summary>Find the notes and drum hits in every channel, before any MIDI is written.</summary>
+    public SongNotes ExtractNotes(SoundLog log)
+    {
+        // Four samples per frame: the APU updates envelopes and counters 240 times a second.
+        var frames = ApuFrameDecoder.Decode(log, 4).ToList();
+        double clock = log.CpuClock;
+        var song = new SongNotes { FrameRate = log.FrameRate };
+
         void Tonal(string name, int ch, int program, Func<ApuFrame, ChannelState> pick, Func<int, double> pitch, bool canRetrigger)
         {
             var extractor = new NoteExtractor
             {
                 UseRetriggers = canRetrigger && NoteExtractor.RetriggersAreMeaningful(frames.Select(pick), 4),
             };
-            var notes = extractor.Extract(frames.Select(f => (f.Seconds, pick(f))), pitch);
-            tracks.Add(TonalTrack(name, ch, program, notes));
-            results.Add(new ChannelResult(name, notes.Count));
+            song.Tonal.Add(new TonalChannel(name, ch, program, extractor.Extract(frames.Select(f => (f.Seconds, pick(f))), pitch)));
         }
 
         Tonal("Pulse 1", 0, _o.PulseProgram, f => f.Pulse1, p => ApuFrameDecoder.MidiNote(ApuFrameDecoder.PulseFrequency(p, clock)), true);
         Tonal("Pulse 2", 1, _o.PulseProgram, f => f.Pulse2, p => ApuFrameDecoder.MidiNote(ApuFrameDecoder.PulseFrequency(p, clock)), true);
         Tonal("Triangle", 2, _o.TriangleProgram, f => f.Triangle, p => ApuFrameDecoder.MidiNote(ApuFrameDecoder.TriangleFrequency(p, clock)), false);
 
+        if (frames.Count > 0 && frames[0].Vrc6 != null)
+        {
+            // VRC6 channels go on MIDI channels 4-6, after the 2A03's tonal ones.
+            Func<int, double> pulsePitch = p => ApuFrameDecoder.MidiNote(ApuFrameDecoder.PulseFrequency(p, clock));
+            Tonal("VRC6 Pulse 1", 3, _o.PulseProgram, f => f.Vrc6!.Pulse1, pulsePitch, false);
+            Tonal("VRC6 Pulse 2", 4, _o.PulseProgram, f => f.Vrc6!.Pulse2, pulsePitch, false);
+            Tonal("Sawtooth", 5, _o.SawProgram, f => f.Vrc6!.Saw, p => ApuFrameDecoder.MidiNote(ApuFrameDecoder.SawFrequency(p, clock)), false);
+        }
+
         var noise = DrumExtractor.Noise(frames.Select(f => (f.Seconds, f.Noise)), _o.NoiseDrumKey);
-        tracks.Add(DrumTrack("Noise", noise));
-        results.Add(new ChannelResult("Noise", noise.Count));
+        song.Drums.Add(new DrumChannel("Noise", noise, noise.Select(h => h.Key).Distinct().Count()));
 
         // Each distinct DPCM sample gets its own drum key, in order of first use.
         var dpcmKeys = new Dictionary<(ushort, int), int>();
@@ -94,13 +145,8 @@ public sealed class MidiConverter
         double CycleToSeconds(long c) => (c - log.FirstFrameCycle) / clock;
         var triggers = frames.SelectMany(f => f.DmcTriggers).Select(t => (CycleToSeconds(t.Cycle), t));
         var dpcm = DrumExtractor.Dpcm(triggers, clock, log.Pal, DpcmKey);
-        if (dpcm.Count > 0)
-        {
-            tracks.Add(DrumTrack("DPCM", dpcm));
-            results.Add(new ChannelResult($"DPCM ({dpcmKeys.Count} samples)", dpcm.Count));
-        }
-
-        return (tracks, results);
+        song.Drums.Add(new DrumChannel("DPCM", dpcm, dpcmKeys.Count));
+        return song;
     }
 
     private long Tick(double seconds) => (long)Math.Round(seconds * _o.Bpm / 60.0 * _o.TicksPerQuarter);
