@@ -234,6 +234,18 @@ public sealed class MainViewModel : Observable
     public string Detected { get => _detected; private set => Set(ref _detected, value); }
     public string Status { get => _status; set => Set(ref _status, value); }
     public bool Busy { get => _busy; private set => Set(ref _busy, value); }
+    private CancellationTokenSource? _exportCancel;
+    /// <summary>True while songs are being exported; the export button becomes a cancel button.</summary>
+    public bool Exporting => _exportCancel != null;
+    public string ExportButtonText => Exporting ? "Cancel export" : "Export checked songs";
+
+    /// <summary>Stop the export after the song being written now.</summary>
+    public void CancelExport()
+    {
+        if (_exportCancel is not { IsCancellationRequested: false } c) return;
+        c.Cancel();
+        Status = "Cancelling after this song...";
+    }
     /// <summary>The selected song as it will be exported, for the piano roll.</summary>
     public SongAnalysis? Analysis { get => _analysis; private set => Set(ref _analysis, value); }
     public string? LastScorePath { get; private set; }
@@ -424,12 +436,18 @@ public sealed class MainViewModel : Observable
         string baseName = Path.GetFileNameWithoutExtension(NsfPath);
         var cached = _cached;
         var cachedKey = _cachedKey;
+        if (_exportCancel != null) return written;
+        var cancel = _exportCancel = new CancellationTokenSource();
+        OnPropertyChanged(nameof(Exporting));
+        OnPropertyChanged(nameof(ExportButtonText));
         Busy = true;
+        int done = 0;
         try
         {
             Directory.CreateDirectory(folder);
             for (int i = 0; i < songs.Count; i++)
             {
+                if (cancel.IsCancellationRequested) break;
                 int s = songs[i];
                 Status = $"Exporting song {s + 1} ({i + 1} of {songs.Count})...";
                 var files = await Task.Run(() =>
@@ -441,11 +459,21 @@ public sealed class MainViewModel : Observable
                 });
                 written.AddRange(files);
                 if (SelectedSong?.Index == s) LastScorePath = files.FirstOrDefault(f => f.EndsWith(".musicxml"));
+                done++;
             }
-            Status = $"Wrote {written.Count} files to {folder}.";
+            Status = cancel.IsCancellationRequested
+                ? $"Cancelled: exported {done} of {songs.Count} songs ({written.Count} files) to {folder}."
+                : $"Wrote {written.Count} files to {folder}.";
         }
         catch (Exception e) { Status = "Export failed: " + e.Message; }
-        finally { Busy = false; }
+        finally
+        {
+            Busy = false;
+            _exportCancel = null;
+            cancel.Dispose();
+            OnPropertyChanged(nameof(Exporting));
+            OnPropertyChanged(nameof(ExportButtonText));
+        }
         return written;
     }
 

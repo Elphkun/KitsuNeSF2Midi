@@ -115,7 +115,8 @@ higher up (a kick that starts with a frame or two high up, then drops, is still 
 the triangle any dive of 1.2+ semitones within 8 frames counts; on a pulse it counts only as
 a pattern (8+ of them, mostly on drum hits or at one pitch), so a melodic fall stays a note.
 Some drivers also put a two- or three-frame triangle "click" under each snare; when the same
-click lands on a noise or DPCM hit again and again, it becomes a snare (key 38) on this track. `--keep-tonal-drums` (or the app's checkbox) leaves them as notes.
+click lands on a noise or DPCM hit again and again, it becomes a snare (key 38) on this track.
+`--keep-tonal-drums` (or the app's checkbox) leaves them as notes.
 
 - Velocity is the note's peak volume, and volume changes inside a note (envelopes, fades)
   are CC11 expression. Both use a square-root curve, because NES volume is linear in

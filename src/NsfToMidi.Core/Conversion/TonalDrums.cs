@@ -13,6 +13,8 @@ public static class TonalDrums
     public const double MaxFrames = 8;
     /// <summary>How far a blip's pitch must fall, in semitones.</summary>
     public const double MinDrop = 1.2;
+    /// <summary>Longest a triangle "click" (a snare's pitched body) lasts, in frames.</summary>
+    public const double ClickFrames = 2.5;
 
     /// <summary>Move drum blips out of the tonal channels into one drum channel. Returns how many moved.</summary>
     public static int Separate(SongNotes song)
@@ -39,7 +41,10 @@ public static class TonalDrums
                 while (j + 1 < segs.Count
                        && (segs[j + 1].Start - chain[^1].End) * rate < 0.5
                        && segs[j + 1].FirstPitch <= chain[^1].LastPitch + 0.2
-                       && segs[j + 1].FirstPitch >= chain[^1].LastPitch - 2.0   // a dive is continuous
+                       // A dive is continuous, except right after the attack: some drivers
+                       // start a kick with a frame or two high up, then drop straight to its body.
+                       && (segs[j + 1].FirstPitch >= chain[^1].LastPitch - 2.0
+                           || (chain[^1].End - chain[0].Start) * rate <= 2.5)
                        && (segs[j + 1].End - chain[0].Start) * rate <= MaxFrames)
                     chain.Add(segs[++j]);
                 if (!IsBlip(chain, rate)) continue;
@@ -56,15 +61,39 @@ public static class TonalDrums
             // The triangle has no volume control, so a diving blip on it is a drum. On a pulse
             // channel it could be a melodic fall, so it counts only as a pattern: several of
             // them, most landing on a noise or DPCM hit or sounding the same pitch.
-            if (blips.Count < (triangle ? 2 : 8)) continue;
-            if (!triangle)
+            bool keepBlips = blips.Count >= (triangle ? 2 : 8);
+            if (keepBlips && !triangle)
             {
                 int onHits = blips.Count(b => NearHit(hitTimes, b[0].Start, 2.5 / rate));
                 int samePitch = blips.GroupBy(b => (int)Math.Round(b[0].FirstPitch) / 2).Max(g => g.Count());
-                if (onHits < blips.Count * 0.6 && samePitch < blips.Count * 0.6) continue;
+                keepBlips = onHits >= blips.Count * 0.6 || samePitch >= blips.Count * 0.6;
+            }
+            if (!keepBlips) blips.Clear();
+
+            // Clicks: a triangle note too short to hear as a pitch (two or three frames), played
+            // with a noise or DPCM hit, again and again at one pitch. That's the body of a snare.
+            var clicks = new HashSet<ExtractedNote>();
+            if (triangle)
+            {
+                var inBlips = blips.SelectMany(b => b).Select(x => x.Note).ToHashSet();
+                foreach (var g in ch.Notes.Where(n => !inBlips.Contains(n) && (n.End - n.Start) * rate <= ClickFrames)
+                                          .GroupBy(n => n.Key))
+                {
+                    var list = g.ToList();
+                    int onHits = list.Count(n => NearHit(hitTimes, n.Start, 1.5 / rate));
+                    if (list.Count >= 8 && onHits >= list.Count * 0.8)
+                        foreach (var n in list.Where(n => NearHit(hitTimes, n.Start, 1.5 / rate))) clicks.Add(n);
+                }
+            }
+            if (blips.Count == 0 && clicks.Count == 0) continue;
+            foreach (var n in clicks)
+            {
+                double start = NearestHit(hitTimes, n.Start);
+                moved.Add(new DrumHit(start, n.End, 38, 12));
             }
 
             var remove = blips.SelectMany(b => b).Select(x => x.Note).ToHashSet();
+            remove.UnionWith(clicks);
             foreach (var b in blips)
             {
                 int peak = b.Max(x => x.Note.PeakVolume);
@@ -73,7 +102,7 @@ public static class TonalDrums
                 double start = b[0].Start;
                 double? earlier = LatestHitBefore(hitTimes, start, 2.5 / rate);
                 if (earlier is double e) start = e;
-                moved.Add(new DrumHit(start, b[^1].End, DrumKey(triangle, (int)Math.Round(b[0].FirstPitch)), triangle ? 12 : Math.Max(peak, 1)));
+                moved.Add(new DrumHit(start, b[^1].End, DrumKey(triangle, Body(b)), triangle ? 12 : Math.Max(peak, 1)));
             }
             song.Tonal[c] = ch with { Notes = ch.Notes.Where(n => !remove.Contains(n)).ToList() };
         }
@@ -113,6 +142,20 @@ public static class TonalDrums
         if ((chain[^1].End - chain[0].Start) * rate > MaxFrames) return false;
         var points = chain.SelectMany(x => x.Points).ToList();
         return points.Count >= 2 && points[0].Pitch - points[^1].Pitch >= MinDrop;
+    }
+
+    // How deep a drum sounds: near the bottom of its dive (a kick can start with a high click).
+    private static int Body(List<Seg> chain) => (int)Math.Round(chain.SelectMany(x => x.Points).Min(p => p.Pitch) + 2);
+
+    private static double NearestHit(double[] sorted, double t)
+    {
+        int i = Array.BinarySearch(sorted, t);
+        if (i >= 0) return sorted[i];
+        i = ~i;
+        double best = t, dist = double.MaxValue;
+        if (i < sorted.Length && sorted[i] - t < dist) { best = sorted[i]; dist = sorted[i] - t; }
+        if (i > 0 && t - sorted[i - 1] < dist) best = sorted[i - 1];
+        return best;
     }
 
     private static double? LatestHitBefore(double[] sorted, double t, double tolerance)

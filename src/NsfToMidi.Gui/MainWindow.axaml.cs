@@ -66,7 +66,12 @@ public partial class MainWindow : Window
     private void OnAll(object? sender, RoutedEventArgs e) => ViewModel.SelectAll(true);
     private void OnNone(object? sender, RoutedEventArgs e) => ViewModel.SelectAll(false);
 
-    private async void OnExport(object? sender, RoutedEventArgs e) => await ViewModel.ExportAsync();
+    private async void OnExport(object? sender, RoutedEventArgs e)
+    {
+        // While exporting, the same button cancels.
+        if (ViewModel.Exporting) ViewModel.CancelExport();
+        else await ViewModel.ExportAsync();
+    }
 
     private void OnOpenScore(object? sender, RoutedEventArgs e) => Launch(ViewModel.WriteTempScore());
     private void OnListen(object? sender, RoutedEventArgs e) => Launch(ViewModel.WriteTempAudio());

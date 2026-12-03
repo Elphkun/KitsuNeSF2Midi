@@ -46,6 +46,25 @@ public class ConversionTests
     }
 
     [Fact]
+    public void TriangleSnareClicksAndHighAttackKicksMoveToTheDrumPart()
+    {
+        // Fester's Quest song 6: the triangle plays a two-frame click under each snare, and
+        // kicks that start a frame high before dropping to their body.
+        string path = Path.Combine(FindRoot(), "test-files", "Addams_Family_-_Festers_Quest.nsf");
+        if (!File.Exists(path)) return;
+        var log = new NsfPlayer(NsfFile.Load(path)).Run(5, 60 * 30);
+        var kept = new MidiConverter(new ConversionOptions { TonalDrums = false }).ExtractNotes(log);
+        var moved = new MidiConverter().ExtractNotes(log);
+
+        int before = kept.Tonal.Single(t => t.Name == "Triangle").Notes.Count;
+        int after = moved.Tonal.Single(t => t.Name == "Triangle").Notes.Count;
+        Assert.True(after < before / 10, $"triangle kept {after} of {before} notes");
+        var drums = moved.Drums.Single(d => d.Name == TonalDrums.ChannelName);
+        Assert.Contains(drums.Hits, h => h.Key == 38);   // snare clicks
+        Assert.Contains(drums.Hits, h => h.Key == 36);   // kicks
+    }
+
+    [Fact]
     public void VibratoStaysOneNote()
     {
         var notes = new NoteExtractor().Extract(Seq((60, 10), (60.1, 10), (60.2, 10), (60.1, 10), (60, 10), (59.9, 10), (59.8, 10), (60, 10), (0, 0)), Pitch);

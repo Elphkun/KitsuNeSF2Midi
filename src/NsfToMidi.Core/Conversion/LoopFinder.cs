@@ -23,7 +23,11 @@ public sealed record LoopInfo(LoopKind Kind, double StartSeconds, double LengthS
 
 /// <summary>
 /// Finds where a song loops by looking for the point after which what the chip plays
-/// repeats exactly: every channel's on/off, pitch, volume and duty, frame by frame.
+/// repeats exactly: every channel's on/off, pitch, duty and attacks, frame by frame.
+/// The loop's length must match exactly, volume included. Where it starts is found more
+/// loosely: volume counts only as its shape (where it rises), and pitch may be off by 1 %.
+/// Some drivers play the first pass of a channel a little softer or detuned (Legacy of the
+/// Wizard song 4's Pulse 2), and that first pass is still the loop.
 /// NES drivers loop by jumping back in their song data, so the sound repeats exactly
 /// (or nearly: a fractional-tempo driver can drift by a frame, so a few mismatches are allowed).
 /// </summary>
@@ -44,8 +48,10 @@ public static class LoopFinder
         // One hash per channel per frame, so a frame can match partly (one channel drifting).
         int channels = frames[0].Vrc6 != null ? 8 : 5;
         var h = new ulong[n, channels];
+        var shape = new Shape[n, channels];
         var silent = new bool[n];
-        for (int i = 0; i < n; i++) silent[i] = Signature(frames[i], h, i);
+        var prevVol = new int[channels];
+        for (int i = 0; i < n; i++) silent[i] = Signature(frames[i], h, shape, i, prevVol);
 
         // A song that stops: trailing silence of a few seconds after the last sound.
         int lastSound = Array.FindLastIndex(silent, s => !s);
@@ -57,6 +63,12 @@ public static class LoopFinder
         {
             int m = 0;
             for (int c = 0; c < channels; c++) if (h[i, c] == h[j, c]) m++;
+            return m / (double)channels;
+        }
+        double ShapeSim(int i, int j)
+        {
+            int m = 0;
+            for (int c = 0; c < channels; c++) if (shape[i, c].Like(shape[j, c])) m++;
             return m / (double)channels;
         }
 
@@ -79,7 +91,7 @@ public static class LoopFinder
             for (int i = 0; i < window; i++) sum += Sim(refStart - L + i, refStart + i);
             if (sum < 0.95 * window) continue;
 
-            int start = RepeatStart(Sim, n, L, (int)rate);
+            int start = RepeatStart(ShapeSim, n, L, (int)rate);
             int cover = n - L - start;
             if (cover < L) continue;
             // Prefer the shorter loop when two reach (nearly) as far.
@@ -115,28 +127,47 @@ public static class LoopFinder
             return false;
         }
 
-        int start = last, bad = 0;
+        // A matching stretch past a mismatch counts only if it is long enough to be the loop
+        // carrying on (drift), not an intro that happens to sound like it for a moment.
+        int start = last, bad = 0, run = 0;
         for (int i = last; i >= 0; i--)
         {
-            if (Good(i)) { start = i; bad = 0; }
+            if (Good(i))
+            {
+                if (bad > 0) { run = 0; bad = 0; }
+                run++;
+                if (start - i <= 1 || run >= 2 * perSecond) start = i;
+            }
             else if (++bad > 2 * perSecond) break;
         }
         return start;
     }
 
-    private static bool Signature(ApuFrame f, ulong[,] h, int i)
+    /// <summary>A channel's frame for finding where the loop starts: on/off, pitch, duty, and whether it's an attack.</summary>
+    private readonly record struct Shape(bool On, int Period, int Duty, bool Attack, ulong Dmc)
+    {
+        public bool Like(Shape o) => On == o.On && Dmc == o.Dmc
+            && (!On || (Duty == o.Duty && Attack == o.Attack && Math.Abs(Period - o.Period) <= Math.Max(1, Period / 100)));
+    }
+
+    private static bool Signature(ApuFrame f, ulong[,] h, Shape[,] shape, int i, int[] prevVol)
     {
         bool silent = true;
-        ulong V(ChannelState c)
+        void V(ChannelState c, int ch)
         {
+            int vol = c.Audible ? c.Volume : 0;
+            bool attack = vol > prevVol[ch];
+            prevVol[ch] = vol;
             if (c.Audible) silent = false;
-            return c.Audible ? (ulong)(c.Period & 0xFFFF) | ((ulong)c.Volume << 16) | ((ulong)c.Duty << 24) | (1UL << 32) : 0;
+            ulong common = c.Audible ? (ulong)(c.Period & 0xFFFF) | ((ulong)c.Duty << 24) | (1UL << 32) : 0;
+            h[i, ch] = c.Audible ? common | ((ulong)c.Volume << 16) : 0;
+            shape[i, ch] = c.Audible ? new Shape(true, c.Period, c.Duty, attack, 0) : default;
         }
-        h[i, 0] = V(f.Pulse1); h[i, 1] = V(f.Pulse2); h[i, 2] = V(f.Triangle); h[i, 3] = V(f.Noise);
+        V(f.Pulse1, 0); V(f.Pulse2, 1); V(f.Triangle, 2); V(f.Noise, 3);
         ulong d = 0;
         foreach (var t in f.DmcTriggers) { silent = false; d = (d * 31) ^ (((ulong)t.Address << 8) | (uint)t.Length); }
-        h[i, 4] = d;
-        if (f.Vrc6 is { } v) { h[i, 5] = V(v.Pulse1); h[i, 6] = V(v.Pulse2); h[i, 7] = V(v.Saw); }
+        h[i, 4] = d; shape[i, 4] = new Shape(false, 0, 0, false, d);
+        if (f.Vrc6 is { } v) { V(v.Pulse1, 5); V(v.Pulse2, 6); V(v.Saw, 7); }
         return silent;
     }
 }

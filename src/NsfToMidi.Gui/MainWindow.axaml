@@ -29,7 +29,7 @@
           <CheckBox Content="MIDI (as played)" IsChecked="{Binding WriteMidi}" Margin="0,0,16,0" />
           <CheckBox Content="Score (MusicXML)" IsChecked="{Binding WriteMusicXml}" Margin="0,0,16,0" />
           <CheckBox Content="MIDI (quantized)" IsChecked="{Binding WriteQuantizedMidi}" Margin="0,0,24,0" />
-          <Button Content="Export checked songs" Click="OnExport" Classes="accent" IsEnabled="{Binding HasFile}" Margin="0,0,8,0" />
+          <Button Content="{Binding ExportButtonText}" Click="OnExport" Classes="accent" IsEnabled="{Binding HasFile}" Margin="0,0,8,0" />
           <Button Content="Open score" Click="OnOpenScore" IsEnabled="{Binding HasFile}" Margin="0,0,8,0"
                   ToolTip.Tip="Opens this song's score in your notation app (MuseScore, Finale...)" />
           <Button Content="Listen" Click="OnListen" IsEnabled="{Binding HasFile}"

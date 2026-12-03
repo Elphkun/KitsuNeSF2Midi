@@ -87,6 +87,20 @@ public class NotationTests
     }
 
     [Fact]
+    public void LoopStartsWhereTheMusicRepeatsEvenIfTheFirstPassIsSofter()
+    {
+        // Legacy of the Wizard song 4 plays Pulse 2 softer and a hair detuned the first time
+        // through; the loop still starts after the two-bar intro, not 20 seconds in.
+        string path = Path.Combine(FindTestFiles(), "Legacy_of_the_Wizard.nsf");
+        if (!File.Exists(path)) return;
+        var nsf = NsfFile.Load(path);
+        var loop = LoopFinder.Find(new NsfPlayer(nsf).Run(3, SongExporter.FramesFor(nsf, ExportSettings.SearchSeconds, false)));
+        Assert.Equal(LoopKind.Loops, loop.Kind);
+        Assert.InRange(loop.LengthSeconds, 31.9, 32.1);
+        Assert.InRange(loop.StartSeconds, 2.5, 4.0);
+    }
+
+    [Fact]
     public void FindsWhereSongsLoopAndEnd()
     {
         string path = Path.Combine(FindTestFiles(), "Mega_Man_2.nsf");
