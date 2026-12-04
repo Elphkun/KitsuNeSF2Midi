@@ -178,7 +178,10 @@ public sealed class PulseChannel
     /// <summary>Set by a write to the high period register, which restarts the note's envelope.</summary>
     public bool Retriggered;
 
-    public PulseChannel(bool isPulse1) => _isPulse1 = isPulse1;
+    private readonly bool _hasSweep;
+
+    /// <param name="hasSweep">False for the MMC5's pulses, which have no sweep unit and play even at periods below 8.</param>
+    public PulseChannel(bool isPulse1, bool hasSweep = true) { _isPulse1 = isPulse1; _hasSweep = hasSweep; }
 
     private bool LengthHalt => Envelope.Loop;
 
@@ -213,7 +216,7 @@ public sealed class PulseChannel
         return Period + change;
     }
 
-    private bool SweepMuting => Period < 8 || (!_sweepNegate && SweepTarget() > 0x7FF);
+    private bool SweepMuting => _hasSweep && (Period < 8 || (!_sweepNegate && SweepTarget() > 0x7FF));
 
     public void ClockLengthAndSweep()
     {

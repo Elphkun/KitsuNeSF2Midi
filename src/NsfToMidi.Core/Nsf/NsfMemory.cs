@@ -10,6 +10,9 @@ namespace NsfToMidi.Core.Nsf;
 ///   $6000-$7FFF  8 KB work RAM
 ///   $8000-$FFFF  program ROM, as eight 4 KB banks
 /// Expansion chip registers elsewhere are also reported through <see cref="SoundWrite"/>.
+/// FDS rips run from RAM instead: all of $6000-$FFFF is writable, and a bank register
+/// write ($5FF6-$5FFF) copies a 4 KB bank into that RAM. MMC5 rips also get the
+/// MMC5's multiplier ($5205/$5206) and its 1 KB ExRAM ($5C00-$5FF5).
 /// </summary>
 public sealed class NsfMemory : IBus
 {
@@ -22,6 +25,10 @@ public sealed class NsfMemory : IBus
     private readonly int[] _bankOffset = new int[8];
     private readonly NsfFile _nsf;
     private readonly byte[] _apuRegs = new byte[0x18];
+    private readonly bool _fds, _mmc5;
+    private readonly byte[]? _fdsRam;      // $6000-$FFFF for FDS rips
+    private readonly byte[] _exRam = new byte[0x400];
+    private byte _mulA, _mulB;
 
     /// <summary>The CPU's cycle count, so $4015 can tell whether a DPCM sample is still playing.</summary>
     public Func<long>? Clock { get; set; }
@@ -35,6 +42,9 @@ public sealed class NsfMemory : IBus
     public NsfMemory(NsfFile nsf)
     {
         _nsf = nsf;
+        _fds = nsf.Chips.HasFlag(ExpansionChips.Fds);
+        _mmc5 = nsf.Chips.HasFlag(ExpansionChips.Mmc5);
+        if (_fds) _fdsRam = new byte[0xA000];
         if (nsf.IsBankswitched)
         {
             // Data is placed so that its first byte lands at (load address & $0FFF) within bank 0.
@@ -43,6 +53,16 @@ public sealed class NsfMemory : IBus
             _bankCount = Math.Max(1, (total + BankSize - 1) / BankSize);
             _rom = new byte[_bankCount * BankSize];
             Array.Copy(nsf.Data, 0, _rom, pad, nsf.Data.Length);
+        }
+        else if (_fds)
+        {
+            // Plain FDS rip: data loads straight into RAM at its load address ($6000 or above).
+            int start = nsf.LoadAddress - 0x6000;
+            if (start < 0) throw new InvalidDataException($"Load address ${nsf.LoadAddress:X4} is below $6000.");
+            _bankCount = 1;
+            _rom = new byte[Math.Min(nsf.Data.Length, 0xA000 - start)];
+            Array.Copy(nsf.Data, _rom, _rom.Length);
+            _fdsLoadStart = start;
         }
         else
         {
@@ -57,21 +77,48 @@ public sealed class NsfMemory : IBus
         Reset();
     }
 
+    private readonly int _fdsLoadStart;
+
     /// <summary>Clear RAM and restore the initial banks, as before each song's INIT call.</summary>
     public void Reset()
     {
         Array.Clear(_ram);
         Array.Clear(_workRam);
         Array.Clear(_apuRegs);
+        Array.Clear(_exRam);
+        if (_fdsRam != null)
+        {
+            Array.Clear(_fdsRam);
+            if (_nsf.IsBankswitched)
+            {
+                // $5FF6/$5FF7 fill $6000-$7FFF from header bytes $76/$77; $5FF8-$5FFF the rest.
+                FdsBank(0, _nsf.InitialBanks[6]);
+                FdsBank(1, _nsf.InitialBanks[7]);
+                for (int i = 0; i < 8; i++) FdsBank(i + 2, _nsf.InitialBanks[i]);
+            }
+            else Array.Copy(_rom, 0, _fdsRam, _fdsLoadStart, _rom.Length);
+            return;
+        }
         for (int i = 0; i < 8; i++)
             SetBank(i, _nsf.IsBankswitched ? _nsf.InitialBanks[i] : i);
     }
 
     private void SetBank(int slot, int bank) => _bankOffset[slot] = (bank % _bankCount) * BankSize;
 
+    /// <summary>FDS: copy 4 KB bank <paramref name="bank"/> into RAM slot <paramref name="slot"/> (0 = $6000 ... 9 = $F000).</summary>
+    private void FdsBank(int slot, int bank) =>
+        Array.Copy(_rom, (bank % _bankCount) * BankSize, _fdsRam!, slot * BankSize, BankSize);
+
     public byte Read(ushort a)
     {
         if (a < 0x2000) return _ram[a & 0x7FF];
+        if (_fdsRam != null && a >= 0x6000) return _fdsRam[a - 0x6000];
+        if (_mmc5)
+        {
+            if (a == 0x5205) return (byte)(_mulA * _mulB);
+            if (a == 0x5206) return (byte)((_mulA * _mulB) >> 8);
+            if (a >= 0x5C00 && a <= 0x5FF5) return _exRam[a - 0x5C00];
+        }
         if (a >= 0x8000) return _rom[_bankOffset[(a - 0x8000) >> 12] + (a & 0x0FFF)];
         if (a >= 0x6000) return _workRam[a - 0x6000];
         if (a == 0x4015) return ApuStatus();
@@ -81,6 +128,17 @@ public sealed class NsfMemory : IBus
     public void Write(ushort a, byte v)
     {
         if (a < 0x2000) { _ram[a & 0x7FF] = v; return; }
+        if (_fdsRam != null)
+        {
+            if (a >= 0x6000) { _fdsRam[a - 0x6000] = v; return; }
+            if (a >= 0x5FF6 && a <= 0x5FFF) { if (_nsf.IsBankswitched) FdsBank(a - 0x5FF6, v); return; }
+        }
+        if (_mmc5)
+        {
+            if (a == 0x5205) { _mulA = v; return; }
+            if (a == 0x5206) { _mulB = v; return; }
+            if (a >= 0x5C00 && a <= 0x5FF5) { _exRam[a - 0x5C00] = v; return; }
+        }
         if (a >= 0x6000 && a < 0x8000) { _workRam[a - 0x6000] = v; return; }
 
         if (a >= 0x4000 && a <= 0x4017)
@@ -131,7 +189,7 @@ public sealed class NsfMemory : IBus
         if (chips.HasFlag(ExpansionChips.Vrc6) && Apu.Vrc6Model.IsRegister(a)) return true;
         if (chips.HasFlag(ExpansionChips.Vrc7) && (a == 0x9010 || a == 0x9030)) return true;
         if (chips.HasFlag(ExpansionChips.Fds) && a >= 0x4040 && a <= 0x408A) return true;
-        if (chips.HasFlag(ExpansionChips.Mmc5) && a >= 0x5000 && a <= 0x5015) return true;
+        if (chips.HasFlag(ExpansionChips.Mmc5) && Apu.Mmc5Model.IsRegisterAddress(a)) return true;
         if (chips.HasFlag(ExpansionChips.Namco163) && (a == 0x4800 || a == 0xF800)) return true;
         if (chips.HasFlag(ExpansionChips.Sunsoft5B) && (a == 0xC000 || a == 0xE000)) return true;
         return false;

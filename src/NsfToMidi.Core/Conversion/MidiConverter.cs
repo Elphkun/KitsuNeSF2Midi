@@ -20,6 +20,7 @@ public sealed class ConversionOptions
     public int PulseProgram { get; init; } = 80;     // Lead 1 (square)
     public int TriangleProgram { get; init; } = 33;  // Electric Bass (finger)
     public int SawProgram { get; init; } = 81;       // Lead 2 (sawtooth)
+    public int FdsProgram { get; init; } = 82;       // Lead 3 (calliope): a soft wavetable lead
 
     /// <summary>Move drum blips played on the triangle or pulse channels (kicks, toms) to a drum channel.</summary>
     public bool TonalDrums { get; init; } = true;
@@ -140,6 +141,7 @@ public sealed class MidiConverter
             var extractor = new NoteExtractor
             {
                 UseRetriggers = canRetrigger && NoteExtractor.RetriggersAreMeaningful(frames.Select(pick), 4),
+                IgnoreOneStepRises = NoteExtractor.HasTremolo(frames.Select(pick), 4),
             };
             song.Tonal.Add(new TonalChannel(name, ch, program, extractor.Extract(frames.Select(f => (f.Seconds, pick(f))), pitch)));
         }
@@ -155,6 +157,22 @@ public sealed class MidiConverter
             Tonal("VRC6 Pulse 1", 3, _o.PulseProgram, f => f.Vrc6!.Pulse1, pulsePitch, false);
             Tonal("VRC6 Pulse 2", 4, _o.PulseProgram, f => f.Vrc6!.Pulse2, pulsePitch, false);
             Tonal("Sawtooth", 5, _o.SawProgram, f => f.Vrc6!.Saw, p => ApuFrameDecoder.MidiNote(ApuFrameDecoder.SawFrequency(p, clock)), false);
+        }
+
+        if (frames.Count > 0 && frames[0].ExtraChannels.Count > 0)
+        {
+            // The other chips follow on the next free MIDI channels, skipping the drum channel (10).
+            int next = frames[0].Vrc6 != null ? 6 : 3;
+            var infos = frames[0].ExtraChannels;
+            for (int c = 0; c < infos.Count; c++)
+            {
+                int idx = c;
+                var info = infos[c];
+                if (next == 9) next++;
+                int midiCh = next <= 15 ? next++ : 3 + (c % 6);
+                int program = ExpansionProgram(info, frames.Select(f => f.Extra[idx]));
+                Tonal(info.Name, midiCh, program, f => f.Extra[idx], p => ApuFrameDecoder.MidiNote(ExpansionChip.Hz(new ChannelState(true, p, 0, 0))), info.CanRetrigger);
+            }
         }
 
         var noise = DrumExtractor.Noise(frames.Select(f => (f.Seconds, f.Noise)), _o.NoiseDrumKey, 2.5 / log.FrameRate);
@@ -175,6 +193,20 @@ public sealed class MidiConverter
         song.Drums.Add(new DrumChannel("DPCM", dpcm, dpcmKeys.Count));
         if (_o.TonalDrums) Conversion.TonalDrums.Separate(song);
         return song;
+    }
+
+    private int ExpansionProgram(ExpansionChannel info, IEnumerable<ChannelState> samples)
+    {
+        if (info.Name.StartsWith("VRC7"))
+        {
+            // Voice the channel with the preset instrument it plays most.
+            var counts = new int[16];
+            foreach (var s in samples) if (s.Audible) counts[s.Duty & 15]++;
+            int best = Array.IndexOf(counts, counts.Max());
+            return counts[best] == 0 ? info.Program : Vrc7Model.InstrumentPrograms[best];
+        }
+        if (info.Name == "FDS") return _o.FdsProgram;
+        return info.Program == 80 ? _o.PulseProgram : info.Program;
     }
 
     private long Tick(double seconds) => (long)Math.Round(seconds * _o.Bpm / 60.0 * _o.TicksPerQuarter);

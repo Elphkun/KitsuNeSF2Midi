@@ -46,7 +46,7 @@ public static class LoopFinder
         double rate = log.FrameRate;
 
         // One hash per channel per frame, so a frame can match partly (one channel drifting).
-        int channels = frames[0].Vrc6 != null ? 8 : 5;
+        int channels = (frames[0].Vrc6 != null ? 8 : 5) + frames[0].Extra.Count;
         var h = new ulong[n, channels];
         var shape = new Shape[n, channels];
         var silent = new bool[n];
@@ -159,8 +159,8 @@ public static class LoopFinder
             bool attack = vol > prevVol[ch];
             prevVol[ch] = vol;
             if (c.Audible) silent = false;
-            ulong common = c.Audible ? (ulong)(c.Period & 0xFFFF) | ((ulong)c.Duty << 24) | (1UL << 32) : 0;
-            h[i, ch] = c.Audible ? common | ((ulong)c.Volume << 16) : 0;
+            ulong common = c.Audible ? (ulong)(c.Period & 0xFFFFFF) | ((ulong)c.Duty << 40) | (1UL << 48) : 0;
+            h[i, ch] = c.Audible ? common | ((ulong)c.Volume << 24) : 0;
             shape[i, ch] = c.Audible ? new Shape(true, c.Period, c.Duty, attack, 0) : default;
         }
         V(f.Pulse1, 0); V(f.Pulse2, 1); V(f.Triangle, 2); V(f.Noise, 3);
@@ -168,6 +168,8 @@ public static class LoopFinder
         foreach (var t in f.DmcTriggers) { silent = false; d = (d * 31) ^ (((ulong)t.Address << 8) | (uint)t.Length); }
         h[i, 4] = d; shape[i, 4] = new Shape(false, 0, 0, false, d);
         if (f.Vrc6 is { } v) { V(v.Pulse1, 5); V(v.Pulse2, 6); V(v.Saw, 7); }
+        int first = f.Vrc6 != null ? 8 : 5;
+        for (int x = 0; x < f.Extra.Count; x++) V(f.Extra[x], first + x);
         return silent;
     }
 }

@@ -27,7 +27,7 @@ public class ConversionTests
     [Fact]
     public void TriangleKicksMoveToTheDrumPart()
     {
-        string path = Path.Combine(FindRoot(), "test-files", "Gremlins_2.nsf");
+        string path = TestFiles.Find("Gremlins_2.nsf");
         if (!File.Exists(path)) return;
         var log = new NsfPlayer(NsfFile.Load(path)).Run(4, 60 * 20);
         var kept = new MidiConverter(new ConversionOptions { TonalDrums = false }).ExtractNotes(log);
@@ -50,7 +50,7 @@ public class ConversionTests
     {
         // Fester's Quest song 6: the triangle plays a two-frame click under each snare, and
         // kicks that start a frame high before dropping to their body.
-        string path = Path.Combine(FindRoot(), "test-files", "Addams_Family_-_Festers_Quest.nsf");
+        string path = TestFiles.Find("Addams_Family_-_Festers_Quest.nsf");
         if (!File.Exists(path)) return;
         var log = new NsfPlayer(NsfFile.Load(path)).Run(5, 60 * 30);
         var kept = new MidiConverter(new ConversionOptions { TonalDrums = false }).ExtractNotes(log);
@@ -170,7 +170,7 @@ public class ConversionTests
     public void Vrc6SongGetsVrc6Channels()
     {
         string path = Path.Combine(AppContext.BaseDirectory, "test-files", "Akumajou_Densetsu_VRC6.nsf");
-        if (!File.Exists(path)) path = Path.Combine(FindRoot(), "test-files", "Akumajou_Densetsu_VRC6.nsf");
+        if (!File.Exists(path)) path = TestFiles.Find("Akumajou_Densetsu_VRC6.nsf");
         if (!File.Exists(path)) return;
         var nsf = NsfFile.Load(path);
         var log = new NsfPlayer(nsf).Run(1, 600, false);
@@ -179,6 +179,114 @@ public class ConversionTests
         Assert.Contains("Sawtooth", names);
         Assert.True(song.Tonal.Single(t => t.Name == "Sawtooth").Notes.Count > 20);
         Assert.True(song.Tonal.Single(t => t.Name == "VRC6 Pulse 1").Notes.Count > 20);
+    }
+
+    [Fact]
+    public void TremoloStaysOneNote()
+    {
+        // Metal Slader Glory's wobble: down two, up one, even touching zero for a frame.
+        int[] vols = { 9, 7, 8, 5, 6, 3, 4, 1, 2, 0, 1, 0, 0, 0, 0, 9, 7, 8, 5, 6, 0, 0, 0, 0 };
+        var steps = vols.SelectMany(v => Enumerable.Repeat((60.0, v), 4)).ToArray();
+        Assert.True(NoteExtractor.HasTremolo(Seq(steps).Select(x => x.Item2), 4));
+        var notes = new NoteExtractor { IgnoreOneStepRises = true }.Extract(Seq(steps), Pitch);
+        Assert.Equal(2, notes.Count);    // the jump back to 9 is a real new note
+        Assert.Equal(2, new NoteExtractor { IgnoreOneStepRises = true }
+            .Extract(Seq(new[] { 8, 8, 0, 8, 8, 0 }.SelectMany(v => Enumerable.Repeat((60.0, v), 4)).ToArray()), Pitch).Count); // staccato repeats stay apart
+    }
+
+    private static double Note(ChannelState s) => ApuFrameDecoder.MidiNote(ExpansionChip.Hz(s));
+
+    [Fact]
+    public void Mmc5PulsesDecode()
+    {
+        var m = new Mmc5Model(NsfPlayer.NtscCpuClock);
+        m.Write(0x5015, 0x03, 0);
+        m.Write(0x5000, 0xBA, 0);   // duty 2, constant volume 10
+        m.Write(0x5002, 0xFD, 0);
+        m.Write(0x5003, 0x08, 0);   // period $0FD = A4, length loaded
+        var s = m.Take(0);
+        Assert.True(s.Audible);
+        Assert.Equal(10, s.Volume);
+        Assert.True(s.Retriggered);
+        Assert.Equal(69, (int)Math.Round(Note(s)));
+        Assert.False(m.Take(1).Audible);
+        m.Write(0x5002, 0x00, 0);
+        m.Write(0x5003, 0x08, 0);   // period 0: ultrasonic, the way drivers park a channel
+        Assert.False(m.Take(0).Audible);
+    }
+
+    [Fact]
+    public void FdsChannelDecodes()
+    {
+        var f = new FdsModel(NsfPlayer.NtscCpuClock);
+        f.Write(0x4089, 0x80, 0);                                     // wave RAM writable
+        for (int i = 0; i < 64; i++) f.Write((ushort)(0x4040 + i), (byte)(i < 32 ? 63 : 0), 0);
+        f.Write(0x4089, 0x00, 0);                                     // play, master volume 100%
+        f.Write(0x4080, 0x80 | 32, 0);                                // direct gain 32
+        // A4: F = 440 * 2^22 / clock = 1031
+        f.Write(0x4082, 1031 & 0xFF, 0);
+        f.Write(0x4083, 1031 >> 8, 0);
+        var s = f.Take(0);
+        Assert.True(s.Audible);
+        Assert.Equal(15, s.Volume);
+        Assert.Equal(69, Note(s), 1);
+        Assert.Equal(1, f.WaveRepeats());
+        f.Write(0x4080, 0x00, 0);                                     // envelope: decrease, speed 0
+        f.AdvanceTo(8 * 0xE8 * 40);
+        Assert.False(f.Take(0).Audible);                              // faded out
+    }
+
+    [Fact]
+    public void Vrc7ChannelDecodes()
+    {
+        var v = new Vrc7Model();
+        void W(int reg, int val) { v.Write(0x9010, (byte)reg, 0); v.Write(0x9030, (byte)val, 0); }
+        // A4 = 440 Hz: fnum 288 at block 4 (49716 * 288 * 16 / 2^19 = 437 Hz, as in the YM2413 tables).
+        W(0x30, 0x52);              // clarinet, attenuation 2
+        W(0x10, 288 & 0xFF);
+        W(0x20, 0x10 | (4 << 1) | (288 >> 8));
+        var s = v.Take(0);
+        Assert.True(s.Audible);
+        Assert.True(s.Retriggered);
+        Assert.Equal(5, s.Duty);
+        Assert.Equal(13, s.Volume);
+        Assert.Equal(69, (int)Math.Round(Note(s)));
+        Assert.False(v.Take(0).Retriggered);
+        W(0x20, (4 << 1) | (288 >> 8));  // key off
+        Assert.False(v.Take(0).Audible);
+    }
+
+    [Fact]
+    public void Sunsoft5BChannelDecodes()
+    {
+        var b = new Sunsoft5BModel(NsfPlayer.NtscCpuClock);
+        void W(int reg, int val) { b.Write(0xC000, (byte)reg, 0); b.Write(0xE000, (byte)val, 0); }
+        // A4: clock / (32 * 127) = 440.4 Hz
+        W(0, 127); W(1, 0);
+        W(8, 12);
+        Assert.False(b.Take(0).Audible);   // the mixer starts with all tones off
+        W(7, 0x3E);                        // tone A on
+        var s = b.Take(0);
+        Assert.True(s.Audible);
+        Assert.Equal(12, s.Volume);
+        Assert.Equal(69, (int)Math.Round(Note(s)));
+    }
+
+    [Theory]
+    [InlineData("Metroid_FDS.nsf", 11, "FDS")]
+    [InlineData("Lagrange_Point_VRC7.nsf", 1, "VRC7 FM 1")]
+    [InlineData("Gimmick_FME7.nsf", 1, "5B Square A")]
+    public void ExpansionSongsGetTheirChannels(string file, int song, string channel)
+    {
+        string path = TestFiles.Find(file);
+        if (!File.Exists(path)) return;
+        var nsf = NsfFile.Load(path);
+        var log = new NsfPlayer(nsf).Run(song, 900, false);
+        var notes = new MidiConverter().ExtractNotes(log);
+        var ch = notes.Tonal.Single(t => t.Name == channel);
+        Assert.True(ch.Notes.Count >= 5, $"{channel}: {ch.Notes.Count} notes");
+        Assert.All(ch.Notes, n => Assert.InRange(n.Key, 24, 108));
+        Assert.NotEqual(9, ch.MidiChannel);
     }
 
     [Theory]

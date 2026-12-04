@@ -24,7 +24,8 @@ public sealed class ExtractedNote
 ///   - a note starts when a silent channel becomes audible;
 ///   - a new note starts on an abrupt pitch jump (at least <see cref="JumpThreshold"/> semitones
 ///     between two samples), which separates real note changes from vibrato and slides;
-///   - a new note starts when the volume rises again after decaying (a re-attack);
+///   - a new note starts when the volume rises again after decaying (a re-attack; on a
+///     channel with tremolo, a rise of one step doesn't count);
 ///   - optionally, a new note starts when the driver restarts the note on the chip (a write
 ///     to the high period register), which is how many drivers re-strike the same pitch;
 ///   - smaller pitch movement stays inside the note, as pitch bend;
@@ -40,6 +41,29 @@ public sealed class NoteExtractor
     public int SweepMinRun { get; init; } = 3;
     /// <summary>Treat a hardware note restart as a new note. See <see cref="RetriggersAreMeaningful"/>.</summary>
     public bool UseRetriggers { get; init; }
+    /// <summary>On a tremolo channel, a silence this short (seconds, about 2 frames) inside a note is part of the wobble.</summary>
+    public double TremoloGapMax { get; init; } = 0.034;
+    /// <summary>A rise of one volume step is a tremolo wobble, not a re-attack. See <see cref="HasTremolo"/>.</summary>
+    public bool IgnoreOneStepRises { get; init; }
+
+    /// <summary>
+    /// Some drivers (Metal Slader Glory's) shake the volume up and down a step as the note
+    /// decays (9, 7, 8, 5, 6, 3, 4 ...). Each small rise would otherwise start a new note.
+    /// A channel counts as tremolo when one-step rises come at least once per 10 audible frames;
+    /// ordinary drivers have almost none.
+    /// </summary>
+    public static bool HasTremolo(IEnumerable<ChannelState> samples, int samplesPerFrame)
+    {
+        int audible = 0, rises = 0, last = 0;
+        foreach (var s in samples)
+        {
+            if (!s.Audible) { last = 0; continue; }
+            audible++;
+            if (last > 0 && s.Volume == last + 1) rises++;
+            last = s.Volume;
+        }
+        return audible > 0 && rises >= 0.1 * audible / samplesPerFrame;
+    }
 
     /// <summary>
     /// Some drivers rewrite every register every frame, so a restart means nothing; others only
@@ -65,19 +89,37 @@ public sealed class NoteExtractor
         double lastPitch = 0;
         int lastVol = 0;
 
+        double gapStart = -1; // tremolo: when the wobble last dipped to silence
         foreach (var (t, s) in samples)
         {
             if (!s.Audible)
             {
-                if (current != null) { current.End = t; Finish(current, notes); current = null; }
+                if (current == null) continue;
+                if (IgnoreOneStepRises)
+                {
+                    // The wobble can touch zero for a moment; wait to see whether it comes back.
+                    if (gapStart < 0) gapStart = t;
+                    if (t - gapStart <= TremoloGapMax) continue;
+                }
+                current.End = gapStart >= 0 ? gapStart : t;
+                Finish(current, notes); current = null; gapStart = -1;
                 continue;
             }
 
             double pitch = pitchOf(s.Period);
+            if (current != null && gapStart >= 0)
+            {
+                // Back after a dip: the same note if the pitch held and it came back quiet (no louder
+                // than before the dip, and at most half the note's peak). A staccato repeat comes back loud.
+                bool resumes = Math.Abs(pitch - lastPitch) < JumpThreshold && s.Volume <= lastVol && 2 * s.Volume <= current.PeakVolume;
+                if (!resumes) { current.End = gapStart; Finish(current, notes); current = null; }
+                else lastVol = Math.Max(lastVol, s.Volume - 1);
+                gapStart = -1;
+            }
             if (current != null)
             {
                 bool jump = Math.Abs(pitch - lastPitch) >= JumpThreshold;
-                bool reattack = s.Volume > lastVol && lastVol < current.PeakVolume;
+                bool reattack = s.Volume > lastVol + (IgnoreOneStepRises ? 1 : 0) && lastVol < current.PeakVolume;
                 bool restart = UseRetriggers && s.Retriggered;
                 if (jump || reattack || restart)
                 {
@@ -96,7 +138,7 @@ public sealed class NoteExtractor
 
         if (current != null)
         {
-            current.End = current.Points[^1].Seconds;
+            current.End = gapStart >= 0 ? gapStart : current.Points[^1].Seconds;
             Finish(current, notes);
         }
 

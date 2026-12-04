@@ -22,6 +22,13 @@ public sealed record ApuFrame(int Frame, double Seconds, ChannelState Pulse1, Ch
     /// <summary>VRC6 channels, when the song uses that chip (null otherwise).</summary>
     public Vrc6State? Vrc6 { get; init; }
 
+    /// <summary>Channels of the other expansion chips (MMC5, FDS, VRC7, N163, 5B), in the order of
+    /// <see cref="ExtraChannels"/>. Their Period is a frequency in millihertz (see <see cref="ExpansionChip.Hz"/>).</summary>
+    public IReadOnlyList<ChannelState> Extra { get; init; } = Array.Empty<ChannelState>();
+
+    /// <summary>Names and voices of the <see cref="Extra"/> channels (the same list for every frame of a song).</summary>
+    public IReadOnlyList<ExpansionChannel> ExtraChannels { get; init; } = Array.Empty<ExpansionChannel>();
+
     public bool DpcmStarted => DmcTriggers.Count > 0;
 }
 
@@ -41,6 +48,8 @@ public static class ApuFrameDecoder
         var writes = log.Writes;
         bool hasVrc6 = writes.Any(w => w.Address >= 0x9000 && Vrc6Model.IsRegister(w.Address));
         var vrc6 = new Vrc6Model();
+        var chips = ExpansionChip.Detect(log);
+        var extraChannels = chips.SelectMany(c => c.Channels).ToArray();
         int i = 0;
         int total = log.Frames * samplesPerFrame;
         double step = log.CyclesPerFrame / samplesPerFrame;
@@ -53,8 +62,16 @@ public static class ApuFrameDecoder
                 var w = writes[i++];
                 if (w.Address >= 0x4000 && w.Address <= 0x4017) apu.Write(w.Address, w.Value, w.Time);
                 else if (hasVrc6 && Vrc6Model.IsRegister(w.Address)) vrc6.Write(w.Address, w.Value);
+                else foreach (var c in chips) if (c.IsRegister(w.Address)) { c.Write(w.Address, w.Value, w.Time); break; }
             }
             apu.AdvanceTo(t);
+            var extra = extraChannels.Length == 0 ? Array.Empty<ChannelState>() : new ChannelState[extraChannels.Length];
+            int k = 0;
+            foreach (var c in chips)
+            {
+                c.AdvanceTo(t);
+                for (int ch = 0; ch < c.Channels.Count; ch++) extra[k++] = c.Take(ch);
+            }
 
             var p1 = apu.Pulse1; var p2 = apu.Pulse2; var tri = apu.Triangle; var noi = apu.Noise;
             var frame = new ApuFrame(
@@ -67,6 +84,8 @@ public static class ApuFrameDecoder
                 apu.TakeDmcTriggers())
             {
                 Vrc6 = hasVrc6 ? Vrc6Snapshot(vrc6) : null,
+                Extra = extra,
+                ExtraChannels = extraChannels,
             };
             p1.Retriggered = p2.Retriggered = tri.Retriggered = noi.Retriggered = false;
             yield return frame;

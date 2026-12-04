@@ -37,7 +37,7 @@ public class NotationTests
 
     private static void CheckFullBars(int? beats, int beatType)
     {
-        string path = Path.Combine(FindTestFiles(), "Mega_Man_2.nsf");
+        string path = TestFiles.Find("Mega_Man_2.nsf");
         if (!File.Exists(path)) return;
         var log = new NsfPlayer(NsfFile.Load(path)).Run(2, 60 * 20);
         var song = Quantizer.Quantize(new MidiConverter().ExtractNotes(log), "test", "",
@@ -68,7 +68,7 @@ public class NotationTests
     [Fact]
     public void ExporterHonoursReadableSettings()
     {
-        string path = Path.Combine(FindTestFiles(), "Mega_Man_2.nsf");
+        string path = TestFiles.Find("Mega_Man_2.nsf");
         if (!File.Exists(path)) return;
         var nsf = NsfFile.Load(path);
         var settings = new ExportSettings { Seconds = 20, DetectLoop = false, Notation = NotationOptions.Readable };
@@ -91,7 +91,7 @@ public class NotationTests
     {
         // Legacy of the Wizard song 4 plays Pulse 2 softer and a hair detuned the first time
         // through; the loop still starts after the two-bar intro, not 20 seconds in.
-        string path = Path.Combine(FindTestFiles(), "Legacy_of_the_Wizard.nsf");
+        string path = TestFiles.Find("Legacy_of_the_Wizard.nsf");
         if (!File.Exists(path)) return;
         var nsf = NsfFile.Load(path);
         var loop = LoopFinder.Find(new NsfPlayer(nsf).Run(3, SongExporter.FramesFor(nsf, ExportSettings.SearchSeconds, false)));
@@ -104,7 +104,7 @@ public class NotationTests
     public void FindsAFractionalStepInALongSong()
     {
         // Totally Rad song 3 advances 7 rows every 48 frames: a 6.857-frame step.
-        string path = Path.Combine(FindTestFiles(), "Totally_Rad.nsf");
+        string path = TestFiles.Find("Totally_Rad.nsf");
         if (!File.Exists(path)) return;
         var a = SongExporter.Analyze(NsfFile.Load(path), 2, new ExportSettings());
         Assert.InRange(a.Sheet.Grid.StepFrames, 6.85, 6.865);
@@ -115,7 +115,7 @@ public class NotationTests
     public void FollowsATempoThatSpeedsUp()
     {
         // Marble Madness song 5 gets faster every ten bars or so, from about 120 to about 200 BPM.
-        string path = Path.Combine(FindTestFiles(), "Marble_Madness.nsf");
+        string path = TestFiles.Find("Marble_Madness.nsf");
         if (!File.Exists(path)) return;
         var a = SongExporter.Analyze(NsfFile.Load(path), 4, new ExportSettings());
         var g = a.Sheet.Grid;
@@ -135,7 +135,7 @@ public class NotationTests
     [Fact]
     public void SteadySongsKeepOneTempo()
     {
-        string path = Path.Combine(FindTestFiles(), "Mega_Man_2.nsf");
+        string path = TestFiles.Find("Mega_Man_2.nsf");
         if (!File.Exists(path)) return;
         var a = SongExporter.Analyze(NsfFile.Load(path), 1, new ExportSettings());
         Assert.False(a.Sheet.Grid.HasTempoChanges);
@@ -144,7 +144,7 @@ public class NotationTests
     [Fact]
     public void FindsWhereSongsLoopAndEnd()
     {
-        string path = Path.Combine(FindTestFiles(), "Mega_Man_2.nsf");
+        string path = TestFiles.Find("Mega_Man_2.nsf");
         if (!File.Exists(path)) return;
         var nsf = NsfFile.Load(path);
         var player = new NsfPlayer(nsf);
@@ -164,7 +164,7 @@ public class NotationTests
     [Fact]
     public void LoopIsWrittenOnceBetweenRepeatSigns()
     {
-        string path = Path.Combine(FindTestFiles(), "Mega_Man_2.nsf");
+        string path = TestFiles.Find("Mega_Man_2.nsf");
         if (!File.Exists(path)) return;
         var nsf = NsfFile.Load(path);
         var settings = new ExportSettings();
@@ -208,7 +208,7 @@ public class NotationTests
     public void LoopThatIsNotWholeBarsEndsWithAShortBar()
     {
         // Akumajou Densetsu's Clock Tower loops every 22 bars and 7 eighths.
-        string path = Path.Combine(FindTestFiles(), "Akumajou_Densetsu_VRC6.nsf");
+        string path = TestFiles.Find("Akumajou_Densetsu_VRC6.nsf");
         if (!File.Exists(path)) return;
         var q = SongExporter.Analyze(NsfFile.Load(path), 1, new ExportSettings()).Sheet;
         Assert.NotNull(q.RepeatEndUnit);
@@ -269,7 +269,7 @@ public class NotationTests
     {
         // Maniac Mansion song 3 moves in rows of about 6.32 frames; the coarse scan alone
         // used to pick three rows glued together (18.95 frames, 81% fit).
-        string path = Path.Combine(FindTestFiles(), "Maniac_Mansion.nsf");
+        string path = TestFiles.Find("Maniac_Mansion.nsf");
         if (!File.Exists(path)) return;
         var a = SongExporter.Analyze(NsfFile.Load(path), 2, new ExportSettings { Seconds = 120 });
         Assert.InRange(a.Sheet.Grid.StepFrames, 6.2, 6.4);
@@ -310,7 +310,7 @@ public class NotationTests
     public void TripletsAreWrittenWithBrackets()
     {
         // Gargoyles' Quest 2 song 12 switches between straight sixteenths and triplets.
-        string path = Path.Combine(FindTestFiles(), "Gargoyles_Quest_2.nsf");
+        string path = TestFiles.Find("Gargoyles_Quest_2.nsf");
         if (!File.Exists(path)) return;
         var a = SongExporter.Analyze(NsfFile.Load(path), 11, new ExportSettings());
         var g = a.Sheet.Grid;

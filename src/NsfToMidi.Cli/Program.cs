@@ -1,3 +1,4 @@
+using NsfToMidi.Core.Apu;
 using System.Globalization;
 using NsfToMidi.Core.Conversion;
 using NsfToMidi.Core.Notation;
@@ -209,14 +210,17 @@ switch (command)
             var decoded = ApuFrameDecoder.Decode(log).ToList();
             bool vrc6 = decoded.Count > 0 && decoded[0].Vrc6 != null;
             Console.WriteLine($"{"frame",6}  {"pulse1",-12}{"pulse2",-12}{"triangle",-12}{"noise",-8}{"dpcm",-6}" +
-                              (vrc6 ? $"{"vrc6 p1",-12}{"vrc6 p2",-12}saw" : ""));
+                              (vrc6 ? $"{"vrc6 p1",-12}{"vrc6 p2",-12}{"saw",-12}" : "") +
+                              string.Concat(decoded.Count > 0 ? decoded[0].ExtraChannels.Select(c => $"{c.Name,-14}") : Array.Empty<string>()));
             string prev = "";
             foreach (var fr in decoded)
             {
                 string row = $"{Pulse(fr.Pulse1, log.CpuClock),-12}{Pulse(fr.Pulse2, log.CpuClock),-12}{Tri(fr.Triangle, log.CpuClock),-12}{Noise(fr.Noise),-8}{(fr.DpcmStarted ? "hit" : ""),-6}";
                 if (fr.Vrc6 is { } v)
                     row += $"{Pulse(v.Pulse1, log.CpuClock),-12}{Pulse(v.Pulse2, log.CpuClock),-12}" +
-                           (v.Saw.Audible ? $"{ApuFrameDecoder.NoteName(ApuFrameDecoder.MidiNote(ApuFrameDecoder.SawFrequency(v.Saw.Period, log.CpuClock)))} v{v.Saw.Volume}" : "-");
+                           $"{(v.Saw.Audible ? $"{ApuFrameDecoder.NoteName(ApuFrameDecoder.MidiNote(ApuFrameDecoder.SawFrequency(v.Saw.Period, log.CpuClock)))} v{v.Saw.Volume}" : "-"),-12}";
+                foreach (var x in fr.Extra)
+                    row += $"{(x.Audible ? $"{ApuFrameDecoder.NoteName(ApuFrameDecoder.MidiNote(ExpansionChip.Hz(x)))} v{x.Volume}" : "-"),-14}";
                 if (row != prev) Console.WriteLine($"{fr.Frame,6}  {row}");
                 prev = row;
             }

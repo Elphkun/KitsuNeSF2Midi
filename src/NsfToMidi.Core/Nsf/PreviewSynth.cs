@@ -1,7 +1,7 @@
 namespace NsfToMidi.Core.Nsf;
 
 /// <summary>
-/// A rough 2A03 (and VRC6) synth that renders decoded frames to a WAV file, so you can listen and
+/// A rough 2A03 (and expansion chip) synth that renders decoded frames to a WAV file, so you can listen and
 /// check the player is reading the music correctly. Not a sound-accurate emulator:
 /// DPCM samples are ignored, and changes land on a 240 Hz grid.
 /// </summary>
@@ -31,6 +31,7 @@ public static class PreviewSynth
         double p1 = 0, p2 = 0, tri = 0, noiseAcc = 0, v1 = 0, v2 = 0, saw = 0;
         int lfsr = 1;
         int n = 0;
+        var xPhase = new double[frames.Count > 0 ? frames[0].Extra.Count : 0];
 
         foreach (var f in frames)
         {
@@ -79,6 +80,16 @@ public static class PreviewSynth
                         a += (acc >> 3) / 2.0;
                     }
                     vrc6Out = a * 0.0076;
+                }
+                // Other chips: a plain square (MMC5, 5B, N163) or sine (FDS, VRC7) at the channel's pitch.
+                for (int x = 0; x < xPhase.Length; x++)
+                {
+                    var c = f.Extra[x];
+                    if (!c.Audible) continue;
+                    xPhase[x] = (xPhase[x] + Apu.ExpansionChip.Hz(c) / sampleRate) % 1.0;
+                    bool smooth = f.ExtraChannels[x].Name.StartsWith("FDS") || f.ExtraChannels[x].Name.StartsWith("VRC7");
+                    double wave = smooth ? Math.Sin(2 * Math.PI * xPhase[x]) * 0.5 + 0.5 : (xPhase[x] < 0.5 ? 1 : 0);
+                    vrc6Out += wave * c.Volume * 0.0076;
                 }
                 pcm[n] = (short)Math.Clamp((pulseOut + tndOut + vrc6Out) * 40000 - 8000, short.MinValue, short.MaxValue);
             }

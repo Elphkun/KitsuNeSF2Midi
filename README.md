@@ -16,6 +16,24 @@ Steps 1 to 4 are done, and the GUI is up (step 5).
 4. **VRC6 expansion audio** (done). Konami's VRC6 chip (Akumajou Densetsu,
    Madara, Esper Dream 2) adds two pulse channels with 8 duty settings and a sawtooth.
    They have no envelopes, so the register values are what you hear.
+7. **Other expansion chips** (done). Each chip's channels get their own tracks and staves,
+   after the 2A03's (and VRC6's):
+   - **MMC5** (Just Breed, Metal Slader Glory): two more pulse channels, like the 2A03's
+     but without the sweep. A channel parked at an ultrasonic period (below 8) is silent. (Koei's MMC5 games, such as Nobunaga's Ambition 2 and Romance
+     of the Three Kingdoms 2, use the mapper but not its sound, so they play on the 2A03 only.)
+   - **FDS** (Famicom Disk System games): one wavetable channel with a volume envelope.
+     The pitch is the carrier's; frequency modulation (vibrato) is ignored. If a wave
+     repeats inside its 64 steps (2 or 4 times), the note is written one or two octaves up,
+     as it sounds. FDS rips run from RAM, and bankswitched ones copy banks into it.
+   - **VRC7** (Lagrange Point): six FM channels. Notes follow key-on, and each channel
+     is voiced with the GM program nearest the preset instrument it plays most
+     (Violin, Guitar, Piano, Flute, Clarinet, Oboe, Trumpet, Organ, Horn, ...).
+   - **Sunsoft 5B** (Gimmick!): three square channels. The 5B's noise and hardware
+     envelope shapes are not modelled; envelope mode counts as full volume.
+   - **Namco 163**: up to eight wavetable channels. Written from the spec but untested,
+     since no N163 rip was available.
+   VRC7 and 5B volumes are written as "15 minus attenuation", since both chips step in
+   3 dB and drivers treat them as a loudness scale.
 
 5. **GUI** (first version). See below.
 6. **Loops** (done). Finds where each song starts repeating, or where it ends. The MIDI is
@@ -104,9 +122,17 @@ Project Properties > Debug > Command line arguments.
 | VRC6 Pulse 1 | 4 | 81 Square Lead | only for VRC6 songs |
 | VRC6 Pulse 2 | 5 | 81 Square Lead | only for VRC6 songs |
 | Sawtooth | 6 | 82 Saw Lead | VRC6; loudness comes from the accumulator rate (42 = full) |
+| MMC5 Pulse 1, 2 | next free | 81 Square Lead | only for MMC5 songs |
+| FDS | next free | 83 Calliope Lead | only for FDS songs |
+| VRC7 FM 1-6 | next free | nearest to its main preset | only for VRC7 songs |
+| 5B Square A, B, C | next free | 81 Square Lead | only for Sunsoft 5B songs |
+| N163 Wave 1-8 | next free | 81 Square Lead | only for Namco 163 songs |
 | Noise | 10 (drums) | | hi-hat / snare / kick by noise pitch, cowbell for metallic mode |
 | Kicks & toms | 10 (drums) | | drums the game plays on the triangle or pulses (see below) |
 | DPCM | 10 (drums) | | each distinct sample gets its own drum key |
+
+"Next free" means MIDI channel 4 onward (7 onward after VRC6), skipping 10, in the order
+MMC5, FDS, VRC7, N163, 5B.
 
 Many drivers (Sunsoft's, Capcom's, Konami's) play kicks and toms as a few frames of the
 triangle or a pulse diving in pitch. Those blips are moved to a "Kicks & toms" drum track,
@@ -132,6 +158,12 @@ channel whose driver restarts on most frames anyway. Noise hits follow the same 
 minus restarts, so a rattle that changes noise pitch while fading stays one hit. Fast
 runs of tiny steps in one direction (hardware sweeps, triangle kick drums) are merged
 back into one bending note.
+
+Tremolo: some drivers (Metal Slader Glory, Batman, Totally Rad) wobble a note's volume a step
+up and down as it decays (9, 7, 8, 5, 6 ...), sometimes touching zero for a frame. A
+channel that does this often (a one-step rise at least every 10 frames) is read as
+tremolo: one-step rises and dips to silence of up to 2 frames stay inside the note,
+unless the note comes back louder or at a new pitch.
 
 ## Sheet music (`--sheet`)
 
