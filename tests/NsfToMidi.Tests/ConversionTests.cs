@@ -65,6 +65,33 @@ public class ConversionTests
     }
 
     [Fact]
+    public void PulseEchoesAreNotTakenForKicks()
+    {
+        // Castlevania 3 song 1: the pulses play a quiet echo of each note just before the next
+        // one. A high echo followed by a lower note looked like a kick's click and body, so notes
+        // went missing from the melody (bar 16's last D4 on Pulse 1, at frame 1694).
+        string path = TestFiles.Find("Castlevania_3_US.nsf");
+        if (!File.Exists(path)) return;
+        var log = new NsfPlayer(NsfFile.Load(path)).Run(0, 60 * 30);
+        var song = new MidiConverter().ExtractNotes(log);
+
+        Assert.DoesNotContain(song.Drums, d => d.Name == TonalDrums.ChannelName);
+        var pulse1 = song.Tonal.Single(t => t.Name == "Pulse 1").Notes;
+        Assert.Contains(pulse1, n => n.Key == 62 && Math.Abs(n.Start * log.FrameRate - 1694) < 1.5);
+    }
+
+    [Fact]
+    public void PulseKicksStillMoveToTheDrumPart()
+    {
+        // Fester's Quest song 2: real pulse kicks (a fast dive, sometimes from a high click).
+        string path = TestFiles.Find("Addams_Family_-_Festers_Quest.nsf");
+        if (!File.Exists(path)) return;
+        var log = new NsfPlayer(NsfFile.Load(path)).Run(1, 60 * 60);
+        var song = new MidiConverter().ExtractNotes(log);
+        Assert.True(song.Drums.Single(d => d.Name == TonalDrums.ChannelName).Hits.Count > 100);
+    }
+
+    [Fact]
     public void VibratoStaysOneNote()
     {
         var notes = new NoteExtractor().Extract(Seq((60, 10), (60.1, 10), (60.2, 10), (60.1, 10), (60, 10), (59.9, 10), (59.8, 10), (60, 10), (0, 0)), Pitch);

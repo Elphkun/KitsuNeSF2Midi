@@ -69,6 +69,8 @@ public static class TonalDrums
                 keepBlips = onHits >= blips.Count * 0.6 || samePitch >= blips.Count * 0.6;
             }
             if (!keepBlips) blips.Clear();
+            // Judged as a pattern, the falls that sound like music still go back to the channel.
+            if (!triangle && blips.RemoveAll(b => !IsDive(b, rate)) > 0 && blips.Count < 8) blips.Clear();
 
             // Clicks: a triangle note too short to hear as a pitch (two or three frames), played
             // with a noise or DPCM hit, again and again at one pitch. That's the body of a snare.
@@ -142,6 +144,42 @@ public static class TonalDrums
         if ((chain[^1].End - chain[0].Start) * rate > MaxFrames) return false;
         var points = chain.SelectMany(x => x.Points).ToList();
         return points.Count >= 2 && points[0].Pitch - points[^1].Pitch >= MinDrop;
+    }
+
+    /// <summary>
+    /// On a pulse, a blip must sound like a drum's dive, not like music that happens to fall.
+    /// Three things that look like a dive are music: a note that holds its pitch before the drop;
+    /// a slow run of semitone steps (a chromatic run or slide played note by note; a drum's sweep
+    /// falls faster than a semitone and a half per frame); and a quiet echo of one note jumping
+    /// down to the next, louder note (Castlevania 3's pulses do this all the time).
+    /// </summary>
+    private static bool IsDive(List<Seg> chain, double rate)
+    {
+        var points = chain.SelectMany(x => x.Points).ToList();
+        double firstDrop = points.First(p => p.Pitch < points[0].Pitch - 0.5).Seconds;
+        if ((firstDrop - chain[0].Start) * rate > ClickFrames) return false;
+
+        var levels = new List<double> { points[0].Pitch };
+        foreach (var p in points)
+            if (Math.Abs(p.Pitch - levels[^1]) >= 0.3) levels.Add(p.Pitch);
+        var steps = levels.Zip(levels.Skip(1), (a, b) => a - b).ToList();
+        double perFrame = (points[0].Pitch - points[^1].Pitch) / ((chain[^1].End - chain[0].Start) * rate);
+        if (steps.Count >= 3 && steps.All(d => d <= 1.5) && perFrame < 1.5) return false;
+
+        // A kick can start with a click up high and jump down to its body. But a quiet "click"
+        // followed by a louder body that holds its pitch is a note: Castlevania 3 plays a quiet
+        // echo of the last note and then the next note, lower.
+        int jump = 0;
+        for (int i = 1; i < points.Count; i++)
+            if (points[i - 1].Pitch - points[i].Pitch > (jump > 0 ? points[jump - 1].Pitch - points[jump].Pitch : 0.5)) jump = i;
+        if (jump > 0)
+        {
+            int clickVolume = points.Take(jump).Max(p => p.Volume);
+            // The body as it is heard: louder than the click (an echo can trail after it, too).
+            var body = points.Skip(jump).Where(p => p.Volume > clickVolume + 1).ToList();
+            if (body.Count > 0 && body[0].Pitch - body[^1].Pitch < MinDrop) return false;
+        }
+        return true;
     }
 
     // How deep a drum sounds: near the bottom of its dive (a kick can start with a high click).

@@ -1,235 +1,342 @@
 # KitsuNeSF2Midi
 
-A modern rebuild of NSF2MIDI: converts NES music files (.nsf) to MIDI, with an optional
-cleanup pass for sheet music (planned).
+KitsuNeSF2Midi turns NES and Famicom music (`.nsf` files) into MIDI, and can also write
+sheet music from it: a MusicXML score and a quantized MIDI that you can open in MuseScore,
+Finale, Dorico or any other notation app.
 
-## Status
+It is a modern rebuild of the classic **NSF2MIDI** converter, with two goals that pull in
+different directions: keep every detail of what the sound chip plays (data fidelity), and
+produce a score a person can actually read and play (readability). The app lets you choose
+where to land between the two, song by song.
 
-Steps 1 to 4 are done, and the GUI is up (step 5).
+It comes in two parts:
 
-1. **NSF player core** (done). Parses NSF headers, emulates the 6502 with bankswitching,
-   runs INIT/PLAY each frame, and logs every sound register write.
-2. **MIDI conversion** (done). Models the APU's envelopes, length counters, triangle linear
-   counter and sweep units, then turns each channel into MIDI notes.
-3. **Cleanup for sheet music** (done). Finds the beat grid, quantizes, simplifies, and
-   writes MusicXML plus a quantized MIDI.
-4. **VRC6 expansion audio** (done). Konami's VRC6 chip (Akumajou Densetsu,
-   Madara, Esper Dream 2) adds two pulse channels with 8 duty settings and a sawtooth.
-   They have no envelopes, so the register values are what you hear.
-7. **Other expansion chips** (done). Each chip's channels get their own tracks and staves,
-   after the 2A03's (and VRC6's):
-   - **MMC5** (Just Breed, Metal Slader Glory): two more pulse channels, like the 2A03's
-     but without the sweep. A channel parked at an ultrasonic period (below 8) is silent. (Koei's MMC5 games, such as Nobunaga's Ambition 2 and Romance
-     of the Three Kingdoms 2, use the mapper but not its sound, so they play on the 2A03 only.)
-   - **FDS** (Famicom Disk System games): one wavetable channel with a volume envelope.
-     The pitch is the carrier's; frequency modulation (vibrato) is ignored. If a wave
-     repeats inside its 64 steps (2 or 4 times), the note is written one or two octaves up,
-     as it sounds. FDS rips run from RAM, and bankswitched ones copy banks into it.
-   - **VRC7** (Lagrange Point): six FM channels. Notes follow key-on, and each channel
-     is voiced with the GM program nearest the preset instrument it plays most
-     (Violin, Guitar, Piano, Flute, Clarinet, Oboe, Trumpet, Organ, Horn, ...).
-   - **Sunsoft 5B** (Gimmick!): three square channels. The 5B's noise and hardware
-     envelope shapes are not modelled; envelope mode counts as full volume.
-   - **Namco 163**: up to eight wavetable channels. Written from the spec but untested,
-     since no N163 rip was available.
-   VRC7 and 5B volumes are written as "15 minus attenuation", since both chips step in
-   3 dB and drivers treat them as a loudness scale.
+- **KitsuNeSF2Midi**, a desktop app with a piano roll preview and live playback.
+- **nsf2midi**, a command line tool for batch work and scripting.
 
-5. **GUI** (first version). See below.
-6. **Loops** (done). Finds where each song starts repeating, or where it ends. The MIDI is
-   the intro plus the loop twice; the score writes the loop once between repeat signs.
+Both use the same conversion library, so they give the same results for the same settings.
 
-## The app (`KitsuNeSF2Midi.exe`)
+## Features
 
-Set `NsfToMidi.Gui` as the startup project and run it (Avalonia, so it also runs on
-macOS and Linux). Open an NSF with the button or drop it on the window.
+**Sound chips.** The NES's own 2A03 (two pulses, triangle, noise, DPCM samples) and every
+Famicom expansion chip in the NSF format:
 
-- **Songs:** click one to preview it; checked songs are exported. "Stop where the song
-  loops" (on by default) finds each song's loop; "Times through the loop in the MIDI" is
-  1 to 4. The length box is used when no loop is found, or for every song when loop finding
-  is off. PAL timing applies to every song.
-- **Channels:** for each channel, whether it goes into the MIDI and into the score, and
-  its staff: Auto, treble, treble 8va, bass, or a grand staff (treble and bass, split at
-  middle C). The note next to it says what Auto picked.
-- **Score detail:** Readable / Balanced / Detailed presets, or set each one yourself:
-  grace notes, slide marks, arpeggios as chords or the landing note, how smoothed the
-  dynamics are, and whether Auto may use two staves.
-- **Rhythm grid:** force the step, steps per beat, time signature and bar offset when the
-  detection is wrong for a song.
-- **MIDI (as played):** pitch bend and CC11 expression on or off, and whether kicks and
-  toms played on pitched channels go to the drums (on by default; affects the score too).
-- **Preview:** a piano roll of the selected song. Outlines are the notes as played, filled
-  blocks are the notes as they'll be written, so you can see what quantizing did. The loop
-  is shaded orange between the repeat signs; after the backward repeat the roll is greyed
-  (that part is only in the MIDI). It updates as you change settings.
-- **Open score** opens the current song in your notation app (whatever opens .musicxml),
-  and **Listen** plays a rough audio preview right in the app, with no file written. A bar
+| Chip | Example games | Channels |
+|---|---|---|
+| 2A03 | every NES game | Pulse 1, Pulse 2, Triangle, Noise, DPCM |
+| Konami VRC6 | Akumajou Densetsu, Madara, Esper Dream 2 | 2 pulses (8 duty settings), sawtooth |
+| Nintendo MMC5 | Just Breed, Metal Slader Glory | 2 pulses |
+| Famicom Disk System | Metroid, Zelda II (Link no Bouken) | 1 wavetable |
+| Konami VRC7 | Lagrange Point | 6 FM voices |
+| Sunsoft 5B | Gimmick! | 3 squares |
+| Namco 163 | (written from the spec, untested) | up to 8 wavetables |
+
+**MIDI as played.** One track per channel, with vibrato and slides as pitch bend and
+envelopes and fades as CC11 expression. Kicks and toms that a game plays as quick pitch
+dives on the triangle or a pulse are moved to the drum track (this can be turned off).
+
+**Sheet music.** From the same song it can write:
+
+- a **MusicXML** score, one part per channel, with key signature, sensible accidentals,
+  clefs, dynamics, grace notes, slide marks, trills and drum staves;
+- a **quantized MIDI**, where every note sits on the beat grid at the song's real tempo.
+
+To get there it:
+
+- finds the **beat grid** and tempo, including songs that change tempo partway through;
+- writes **triplets** where the notes fall in threes, and **swing** as even notes under a
+  Swing marking;
+- follows **timing slips**, where a driver now and then holds a step one frame longer, so
+  the bar lines stay in place;
+- senses the **time signature** (4/4, 3/4, 5/4, 7/4), and takes compound meters
+  (6/8, 9/8, 12/8) when you set them;
+- finds where the song **loops** and writes the loop once between **repeat signs**.
+
+**Desktop app.** Song list, per-channel MIDI and score choices, staff and clef per channel,
+a **Readable / Balanced / Detailed** setting for how much the score shows, rhythm grid
+overrides, a piano roll that shows notes as played and as written, and a **Listen** button
+that plays the song in the app with a progress bar.
+
+## Getting started
+
+### What you need
+
+- The [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).
+- Visual Studio 2022 (with the ".NET desktop development" workload) if you want an IDE,
+  or just the `dotnet` command line.
+- Some `.nsf` files. Rips of most NES and Famicom soundtracks are easy to find online.
+
+The app is built on [Avalonia](https://avaloniaui.net/), so it runs on Windows, macOS
+and Linux. Live playback inside the app is Windows only; elsewhere **Listen** opens the
+preview in your own audio player.
+
+### Build in Visual Studio
+
+1. Open `NsfToMidi.sln`.
+2. Right-click **NsfToMidi.Gui** and choose **Set as Startup Project**.
+3. Press F5. The app opens as KitsuNeSF2Midi.
+
+To run the command line tool from Visual Studio instead, make **NsfToMidi.Cli** the
+startup project and put its arguments in *Project Properties > Debug > Command line
+arguments*.
+
+### Build from the command line
+
+```
+dotnet build -c Release
+dotnet run --project src/NsfToMidi.Gui
+dotnet run --project src/NsfToMidi.Cli -- convert "Mega Man 2.nsf" --song 2 --sheet
+```
+
+To make a standalone build you can copy to another PC:
+
+```
+dotnet publish src/NsfToMidi.Gui -c Release -r win-x64 --self-contained -o publish/app
+dotnet publish src/NsfToMidi.Cli -c Release -r win-x64 --self-contained -o publish/cli
+```
+
+Use `osx-arm64`, `osx-x64` or `linux-x64` in place of `win-x64` for other systems.
+
+## Using the app
+
+Open an NSF with **Open NSF...** or drop it on the window.
+
+- **Songs.** Click a song to preview it; checked songs are exported (**All** / **None**
+  check or clear them all). **Stop where the song loops** (on by default) finds each song's
+  loop. **Times through the loop in the MIDI** is 1 to 4. When no loop is found, or loop
+  finding is off, the length box sets how long to play. **PAL timing** plays every song at
+  the PAL speed.
+- **Save to.** The folder exports go to (the NSF's own folder until you pick another), and
+  which files to write: **MIDI (as played)**, **Score (MusicXML)** and **MIDI (quantized)**.
+  **Export checked songs** writes them; press it again to cancel.
+- **Channels.** For each channel: whether it goes into the MIDI, whether it goes into the
+  score, and its staff: Auto, Treble, Treble 8va, Bass, or Grand staff (treble and bass,
+  split at middle C). The note beside it says what Auto chose.
+- **Score detail.** **Readable** keeps the page clean for playing; **Detailed** writes
+  everything the chip does; **Balanced** sits between. Or set each part yourself (the preset
+  then reads Custom): grace notes, slides as scoop / fall marks, fast warbles as trills,
+  arpeggios as the landing note only, how much the dynamics are smoothed, and whether Auto
+  may put very wide parts on two staves.
+- **Rhythm grid.** The detected step, steps per beat, time signature and first bar line,
+  each of which you can override when the bars look wrong. **Other steps to try** lists
+  alternatives with their fit, and **Back to automatic** undoes your changes. Checkboxes
+  turn triplets, swing and timing-slip following on or off.
+- **MIDI (as played).** Pitch bend for vibrato and slides, CC11 expression for volume
+  changes, and whether kicks and toms played on pitched channels go to the drums (this
+  affects the score too).
+- **Preview.** A piano roll of the selected song. Outlines are the notes as played; filled
+  blocks are the notes as they will be written, so you can see what quantizing did. The
+  loop is shaded orange between the repeat signs, and the part after the backward repeat
+  (which is only in the MIDI) is greyed. It updates as you change settings.
+- **Open score** opens the selected song's score in your notation app (whatever opens
+  `.musicxml` files).
+- **Listen** plays a rough audio preview of the song, with nothing written to disk. A bar
   shows the rendering progress, then the playing time. Press the button again (it reads
-  Cancel, then Stop) to stop; picking another song stops it too. On systems other than
-  Windows the preview opens in your audio player from a temp WAV instead.
-
-## Projects
-
-- `src/NsfToMidi.Core`: the library.
-- `src/NsfToMidi.Gui`: the desktop app (Avalonia 11).
-  - `Emulation/`: the 6502 CPU.
-  - `Nsf/`: NSF loading, the player, frame decoding, the WAV preview.
-  - `Apu/`: the sound chip register model (envelopes, counters, sweep, frame counter).
-  - `Conversion/`: note extraction and MIDI conversion.
-  - `Midi/`: a small Standard MIDI File writer.
-  - `Notation/`: beat grid detection, quantizing, key finding, MusicXML and quantized MIDI.
-- `src/NsfToMidi.Cli`: the `nsf2midi` command line tool.
-- `tests/NsfToMidi.Tests`: xUnit tests. The CPU is checked instruction by instruction
-  against the standard `nestest` log, and every song in `test-files/` is smoke tested.
+  Cancel, then Stop) to stop; choosing another song stops it too.
 
 ## Command line
 
-Songs are numbered from 1.
-
 ```
-nsf2midi convert "test-files\Mega_Man_2.nsf" --song 2
-nsf2midi convert "test-files\Mega_Man_2.nsf" --song 2 --loops 3
-nsf2midi convert "test-files\Mega_Man_2.nsf" --song 2 --seconds 120
-nsf2midi convert "test-files\Mega_Man_2.nsf" --all --out C:\some\folder
-nsf2midi convert "test-files\Mega_Man_2.nsf" --song 3 --seconds 60 --sheet
-nsf2midi info  "test-files\Mega_Man_2.nsf"
-nsf2midi notes "test-files\Mega_Man_2.nsf" --song 2 --seconds 10
-nsf2midi log   "test-files\Mega_Man_2.nsf" --song 2 --seconds 2
-nsf2midi wav   "test-files\Mega_Man_2.nsf" --song 2 --seconds 30 --out preview.wav
+nsf2midi <command> <file.nsf> [options]
 ```
 
-- `convert` writes MIDI. NSFs don't store song length, so it plays each song for up to
-  10 minutes and looks for where the music starts repeating exactly. The MIDI then has the
-  intro and the loop twice (`--loops N` for another count), or stops just after a song that
-  ends. If no loop is found it uses 120 seconds. `--seconds S` turns loop finding off and
-  plays exactly S seconds.
-  `--no-bend` drops pitch bend, `--no-expression` drops volume changes inside notes.
-  `--sheet` also writes `<name>.musicxml` and `<name> (quantized).mid` (see below).
-- `info` prints the header.
-- `notes` prints what each channel plays, frame by frame (only rows that change).
-  Pitches show cents off, e.g. `A#4-7` is 7 cents flat (vibrato shows up this way).
-- `log` prints the raw register writes: frame, CPU cycle within the frame, address, value.
-- `wav` renders a rough audio preview to check the player reads the music right. It is
-  not an accurate NES sound emulator (no DPCM samples, envelopes or sweeps).
+Songs are numbered from 1, as in NSF players. Without `--song`, the NSF's starting song
+is used.
 
-In Visual Studio, set `NsfToMidi.Cli` as the startup project and put the arguments in
-Project Properties > Debug > Command line arguments.
+| Command | What it does |
+|---|---|
+| `convert` | Writes MIDI, and with `--sheet` also the score and quantized MIDI. |
+| `info` | Prints the header: title, artist, song count, speed, region, expansion chips. |
+| `notes` | Prints what each channel plays, frame by frame (only rows that change). Pitches show cents off, so `A#4-7` is 7 cents flat; vibrato shows up this way. |
+| `log` | Prints the raw sound register writes: frame, CPU cycle in the frame, address, value. |
+| `wav` | Renders a rough audio preview to a WAV file. |
+
+### Examples
+
+```
+nsf2midi convert "Mega Man 2.nsf" --song 2
+nsf2midi convert "Mega Man 2.nsf" --song 2 --loops 3
+nsf2midi convert "Mega Man 2.nsf" --all --out C:\Music\MegaMan2
+nsf2midi convert "Mega Man 2.nsf" --song 8 --sheet --detail readable
+nsf2midi convert "Maniac Mansion.nsf" --song 3 --sheet --meter 12/8 --units-per-beat 2
+nsf2midi info  "Mega Man 2.nsf"
+nsf2midi notes "Mega Man 2.nsf" --song 2 --seconds 10
+nsf2midi wav   "Mega Man 2.nsf" --song 2 --seconds 30 --out preview.wav
+```
+
+Files are named `<nsf name> - NN.mid` (plus `.musicxml` and ` (quantized).mid` with
+`--sheet`) and go next to the NSF unless `--out` names a file or folder.
+
+### Options for every command
+
+| Option | Meaning |
+|---|---|
+| `--song N` | Which song (from 1). |
+| `--seconds S` | Play exactly S seconds. For `convert` this turns loop finding off. Other commands default to 10 s. |
+| `--pal` | Use PAL timing. |
+| `--out path` | Output file, or a folder for `convert`. |
+
+### Options for `convert`
+
+NSFs don't store how long a song is, so by default `convert` plays each song for up to
+10 minutes and looks for where the music starts repeating exactly. The MIDI then holds the
+intro and the loop twice, or stops just after a song that ends. If no loop is found it
+plays 120 seconds.
+
+| Option | Meaning |
+|---|---|
+| `--all` | Convert every song in the file. |
+| `--loops N` | Times through the loop in the MIDI (1 to 16, default 2). |
+| `--no-bend` | No pitch bend (vibrato and slides are dropped). |
+| `--no-expression` | No CC11 volume changes inside notes. |
+| `--keep-tonal-drums` | Leave kicks and toms played on the triangle or pulses as notes on their channel. |
+| `--sheet` | Also write `<name>.musicxml` and `<name> (quantized).mid`. |
+
+### Score options (with `--sheet`)
+
+| Option | Meaning |
+|---|---|
+| `--detail readable\|balanced\|detailed` | How many marks the score gets (default balanced). Detailed also writes trills out note by note. |
+| `--arpeggios chord\|last` | Fast arpeggios as the chord they outline, or just the note they land on. |
+| `--staff auto\|single` | `single` never splits a part onto two staves. |
+| `--grid F` | Force the grid step to F frames, e.g. `--grid 6.5`. |
+| `--units-per-beat N` | How many steps make a beat (4 means steps are sixteenths). |
+| `--beats N` | Beats per bar. |
+| `--meter N/D` | Whole time signature, e.g. `3/4`, `6/8`, `12/8`. D must be 4 or 8. |
+| `--bar-offset N` | Move the bar lines by N steps. |
+| `--no-triplets` | Keep every beat on the straight grid. |
+| `--no-swing` | Write swung notes where they fall, not as even notes marked Swing. |
+| `--no-slips` | Keep one fixed grid step even when the driver now and then adds a frame. |
+
+`convert --sheet` prints a summary for each song: the tempo, grid step and how well the
+notes fit it, the key, the sensed meter, any tempo changes, and which bars repeat. When the
+fit is poor it says so; that's the time to try `--grid`, `--units-per-beat` or `--meter`.
 
 ## How the MIDI is laid out
 
 | Track | MIDI channel | Program (GM) | Notes |
 |---|---|---|---|
-| Pulse 1 | 1 | 81 Square Lead | |
-| Pulse 2 | 2 | 81 Square Lead | |
+| Pulse 1, Pulse 2 | 1, 2 | 81 Square Lead | |
 | Triangle | 3 | 34 Fingered Bass | |
-| VRC6 Pulse 1 | 4 | 81 Square Lead | only for VRC6 songs |
-| VRC6 Pulse 2 | 5 | 81 Square Lead | only for VRC6 songs |
-| Sawtooth | 6 | 82 Saw Lead | VRC6; loudness comes from the accumulator rate (42 = full) |
-| MMC5 Pulse 1, 2 | next free | 81 Square Lead | only for MMC5 songs |
-| FDS | next free | 83 Calliope Lead | only for FDS songs |
-| VRC7 FM 1-6 | next free | nearest to its main preset | only for VRC7 songs |
-| 5B Square A, B, C | next free | 81 Square Lead | only for Sunsoft 5B songs |
-| N163 Wave 1-8 | next free | 81 Square Lead | only for Namco 163 songs |
-| Noise | 10 (drums) | | hi-hat / snare / kick by noise pitch, cowbell for metallic mode |
-| Kicks & toms | 10 (drums) | | drums the game plays on the triangle or pulses (see below) |
+| VRC6 Pulse 1, 2 | 4, 5 | 81 Square Lead | VRC6 songs only |
+| Sawtooth | 6 | 82 Saw Lead | VRC6 songs only |
+| MMC5 Pulse 1, 2 | next free | 81 Square Lead | MMC5 songs only |
+| FDS | next free | 83 Calliope Lead | FDS songs only |
+| VRC7 FM 1-6 | next free | nearest to the preset it plays most | VRC7 songs only |
+| N163 Wave 1-8 | next free | 81 Square Lead | Namco 163 songs only |
+| 5B Square A, B, C | next free | 81 Square Lead | Sunsoft 5B songs only |
+| Noise | 10 (drums) | | hi-hat, snare or kick by noise pitch; cowbell for the metallic mode |
+| Kicks & toms | 10 (drums) | | drums played on the triangle or pulses (see below) |
 | DPCM | 10 (drums) | | each distinct sample gets its own drum key |
 
-"Next free" means MIDI channel 4 onward (7 onward after VRC6), skipping 10, in the order
-MMC5, FDS, VRC7, N163, 5B.
+"Next free" means channel 4 onward (7 onward with VRC6), skipping 10, in the order shown.
 
-Many drivers (Sunsoft's, Capcom's, Konami's) play kicks and toms as a few frames of the
-triangle or a pulse diving in pitch. Those blips are moved to a "Kicks & toms" drum track,
-lined up with the noise or DPCM hit they're part of: kick when the dive bottoms out low, toms
-higher up (a kick that starts with a frame or two high up, then drops, is still a kick). On
-the triangle any dive of 1.2+ semitones within 8 frames counts; on a pulse it counts only as
-a pattern (8+ of them, mostly on drum hits or at one pitch), so a melodic fall stays a note.
-Some drivers also put a two- or three-frame triangle "click" under each snare; when the same
-click lands on a noise or DPCM hit again and again, it becomes a snare (key 38) on this track.
-`--keep-tonal-drums` (or the app's checkbox) leaves them as notes.
+- **Velocity** is the note's peak volume, and volume changes inside a note are CC11
+  expression. Both use a square-root curve, because NES volume is linear in amplitude while
+  MIDI loudness is roughly squared. The original NSF2MIDI does the same.
+- **Pitch bend** carries vibrato and slides, with the bend range set to 24 semitones
+  (RPN 0) so big sweeps fit.
+- **Tempo.** The as-played MIDI uses a fixed 120 BPM, so its timing is exact in seconds but
+  its bar lines don't match the music. The quantized MIDI has the real tempo and bars.
+- **Kicks and toms.** Many drivers (Sunsoft's, Capcom's, Konami's) play a kick or tom as a
+  few frames of the triangle or a pulse diving in pitch. Those blips go to the "Kicks & toms"
+  track, lined up with the noise or DPCM hit they belong to. Some drivers also put a short
+  triangle click under each snare; when it keeps landing on drum hits it becomes a snare.
+  On a pulse channel a dive only counts as a drum when it's a steady pattern, so a melodic
+  fall stays a note. A pulse fall is also kept as music when it holds its pitch before
+  dropping, steps down slowly by semitones (a chromatic run or slide), or is a quiet echo
+  running into the next, louder note (Castlevania 3's pulses echo every note this way).
+- **Expansion chips.** VRC7 and 5B volumes are written as "15 minus attenuation", since
+  both chips step in 3 dB. FDS notes are written at the carrier's pitch (frequency
+  modulation is ignored), an octave or two up when the wave repeats inside its 64 steps.
+  A VRC7 channel gets the General MIDI program closest to its preset instrument (violin,
+  guitar, piano, flute, clarinet, oboe, trumpet, organ, horn...).
 
-- Velocity is the note's peak volume, and volume changes inside a note (envelopes, fades)
-  are CC11 expression. Both use a square-root curve, because NES volume is linear in
-  amplitude while MIDI loudness is roughly squared. The original NSF2MIDI does the same.
-- Vibrato and slides are pitch bend, with the bend range set to 24 semitones (RPN 0), so big sweeps fit.
-- Tempo is a fixed 120 BPM, so the timing is exact in seconds but the bar lines don't
-  line up with the music yet. Tempo detection comes in step 3.
+## How the score is made
 
-Note rules: a new note starts when a channel turns on, when the pitch jumps by half a
-semitone or more between samples, when the volume rises again after decaying, or (on the
-pulse channels) when the driver restarts the note on the chip. Restarts are ignored for a
-channel whose driver restarts on most frames anyway. Noise hits follow the same rules
-minus restarts, so a rattle that changes noise pitch while fading stays one hit. Fast
-runs of tiny steps in one direction (hardware sweeps, triangle kick drums) are merged
-back into one bending note.
-
-Tremolo: some drivers (Metal Slader Glory, Batman, Totally Rad) wobble a note's volume a step
-up and down as it decays (9, 7, 8, 5, 6 ...), sometimes touching zero for a frame. A
-channel that does this often (a one-step rise at least every 10 frames) is read as
-tremolo: one-step rises and dips to silence of up to 2 frames stay inside the note,
-unless the note comes back louder or at a new pitch.
-
-## Sheet music (`--sheet`)
-
-1. **Beat grid.** NES drivers move in rows of N frames (N can be fractional, e.g. 6.5,
-   when a driver uses a tempo accumulator). The converter finds the step that the most
-   note starts land on, picks the note value that gives a tempo between 60 and 200 BPM,
-   and places bar lines where the strongest notes fall. A song that speeds up or slows
-   down gets a tempo map (a new metronome mark at the bar where each change happens).
-   **Triplets:** each beat is straight or triplet, whichever its notes sit on. Triplet
-   beats get 3-brackets in the score and exact two-thirds timing in the quantized MIDI;
-   a staff playing plain eighths under another staff's triplets keeps its eighths.
-   `--no-triplets` (or the GUI checkbox) keeps every beat straight.
-   **Swing:** a song that plays its pairs long-short all the way through (Batman song 6
-   plays sixteenths 8 + 6 frames) is written as even notes under a "Swing 16ths (4:3)"
-   marking; the quantized MIDI still plays them long-short. Triplets win where they fit
-   clearly better. `--no-swing` (or the GUI checkbox) turns this off.
-   **Timing slips:** some drivers run on a whole number of frames per step but now and
-   then hold a step one frame longer, at no steady rate (Maniac Mansion song 7: 8-frame
-   sixteenths with a stray 9 every so often). One fixed step drifts against that. The grid
-   then follows instead: where a note lands a frame late and the next few agree, it steps
-   with them, so the bars stay lined up (song 7 went from 82 % to 99 %). Slips are only
-   used when they lift the fit clearly. `--no-slips` (or the GUI checkbox) keeps one step.
-2. **Quantize.** Note starts and lengths snap to the grid; each channel is one voice.
-3. **Simplify.** Vibrato and envelopes are dropped. Sweeps become falloff/doit marks
-   (written at the pitch they start from), slides into a note become scoop/plop. Short
-   notes leading into a held note become grace notes (also quick ornaments inside one
-   step, like 3 frames then 5 on an 8-frame step); fast arpeggios become chords; fast
-   two-note warbles become one note with a trill mark.
-   Loudness becomes dynamics (pp to ff), smoothed so echoes and loud-soft accents don't add markings (a new level has to last a while).
+1. **Beat grid.** NES drivers move in rows of a fixed number of frames (sometimes
+   fractional, like 6.5, when a driver uses a tempo accumulator). The converter finds the
+   step most note starts land on, picks the note value that gives a tempo between 60 and
+   200 BPM, and places bar lines where the strongest notes fall. Songs that change speed get
+   a tempo map, with a new metronome mark at the bar where each change happens. Each beat is
+   then written straight or as a triplet, whichever its notes sit on; steady long-short
+   pairs become swing; and occasional one-frame slips are followed so the bars stay lined
+   up (Maniac Mansion song 7 went from 82 % to 99 % fit).
+2. **Quantize.** Note starts and lengths snap to the grid. Each channel is one voice.
+3. **Simplify.** Vibrato and envelopes are dropped. Sweeps become fall / doit marks and
+   slides into a note become scoops. Short notes leading into a held note become grace
+   notes, fast arpeggios become chords, and fast two-note warbles become a trill. Loudness
+   becomes dynamics from pp to ff, smoothed so echoes and accents don't flood the page.
 4. **Meter.** Music repeats in whole bars, so the converter checks how often notes come
-   back 2, 3, 4, 5, 6 and 7 beats later (and at multiples of those). The bar length the
-   music repeats at best is the time signature: 4/4 by default, 3/4 or 5/4 or 7/4 only
-   when that length is clearly stronger. Bar lines are then placed for that meter.
-   One meter per song; mid-song changes aren't detected.
-5. **Write.** MusicXML 4.0 with one part per channel, key signature from key finding,
-   accidentals spelled from the key and the line (F# not Gb as G minor's leading tone,
-   C# rising to D, Ab falling to G), each part in whichever clef needs fewer ledger lines,
-   drum staves for noise and DPCM. The quantized MIDI has the real tempo, no bends.
+   back 2 to 7 beats later. 4/4 wins unless 3/4, 5/4 or 7/4 is clearly stronger. Compound
+   meters (6/8, 9/8, 12/8) are not detected; set them in the app or with `--meter`.
+5. **Write.** MusicXML 4.0, one part per channel. The key comes from key finding, and
+   accidentals are spelled from the key and the line (F# rather than Gb as G minor's
+   leading tone, C# rising to D, Ab falling to G). Each part gets the clef with the fewest
+   ledger lines, or two staves when it jumps between bass and melody. Noise and DPCM get
+   drum staves. Empty parts are left out.
 6. **Repeats.** A looping song is written once: the intro, then the loop between repeat
-   signs (the forward sign moves to the next bar line, which is fine since the music
-   repeats from there). If the loop isn't a whole number of bars (the song has an odd bar
-   somewhere), the last bar is written short with its own time signature, e.g. 7/8.
-   A loop shorter than a bar is written once with "Loops back to bar N". A song that ends
-   gets a final bar line.
+   signs. If the loop isn't a whole number of bars, its last bar is written short with its
+   own time signature (e.g. 7/8). A loop shorter than a bar is written once with "Loops
+   back to bar N". A song that ends gets a final bar line.
 
-The summary line shows the tempo, grid and fit. If the fit is poor (the song changes tempo,
-or the driver's timing wobbles), or the bars are shifted, override the guesses:
+## Limitations
 
-- `--grid F` forces the step to F frames (e.g. `--grid 6.5`).
-- `--units-per-beat N` sets how many steps make a quarter note (4 = steps are sixteenths).
-- `--beats N` sets beats per bar, or `--meter 6/8` (also 9/8, 12/8, or any N/4) sets the whole time signature.
-- `--bar-offset N` moves the bar lines by N steps.
-- `--detail readable|balanced|detailed` sets how many marks the score gets.
-- `--arpeggios chord|last` writes fast arpeggios as chords, or just the note they land on.
-- `--staff single` keeps every part on one staff (by default very wide parts get two).
-- `--no-triplets` writes every beat on the straight grid.
-- `--no-swing` writes swung notes where they fall instead of even notes marked Swing.
-- `--no-slips` keeps one fixed grid step even when the driver now and then adds a frame.
+- The **Listen** preview and the `wav` command are a rough check that the music is read
+  right, not an accurate NES sound emulator (no DPCM samples, envelopes or sweeps).
+- **Namco 163** support is written from the specification and hasn't been tested on a
+  real rip. Sunsoft 5B noise and hardware envelopes, and FDS frequency modulation, are not
+  modelled.
+- Some songs still need a human: rhythms that mix even and late notes (Maniac Mansion
+  song 4 comes out as busy but exact triplets), tempo drifts that are neither a steady step
+  nor whole-frame slips, and meter changes mid-song (one meter per song).
+- A few rips have broken or hanging tracks; the converter writes whatever the driver plays.
 
-Things that still need a human: rhythms that mix even and late notes (Maniac Mansion
-song 4 is written as triplets, which is exact but busy), tempo drifts that are neither a steady step nor whole-frame slips, and mid-song meter changes.
+If a song converts badly, please open an issue with the NSF's name and the song number.
 
-## Test files
+## Project layout
 
-`test-files/` holds NSF rips used by the smoke tests. They are game music, so think about
-whether you want them in a public repository. The tests skip any that are missing.
+```
+NsfToMidi.sln
+KitsuNeSF2Midi.ico
+src/
+  NsfToMidi.Core/        the conversion library
+    Emulation/           the 6502 CPU
+    Nsf/                 NSF loading, the player, frame decoding, the audio preview
+    Apu/                 sound chip models: 2A03, VRC6 and the other expansion chips
+    Conversion/          note extraction, loop finding, tonal drums, MIDI conversion
+    Midi/                a small Standard MIDI File writer
+    Notation/            beat grid, meter, quantizing, pitch spelling, repeats, MusicXML
+  NsfToMidi.Gui/         the desktop app, KitsuNeSF2Midi.exe (Avalonia 11)
+  NsfToMidi.Cli/         the command line tool, nsf2midi.exe
+tests/
+  NsfToMidi.Tests/       xUnit tests
+```
+
+The code keeps the working name NsfToMidi; the product is KitsuNeSF2Midi.
+
+## Tests
+
+```
+dotnet test
+```
+
+or **Test > Run All Tests** in Visual Studio. The CPU is checked instruction by
+instruction against the standard `nestest` log. The conversion and notation tests, and a
+smoke test that plays every song, use NSF rips from a `test-files/` folder at the solution
+root. That folder is not in the repository (the rips are game music), so put your own NSFs
+there; tests whose files are missing are skipped.
+
+## Credits
+
+KitsuNeSF2Midi is a tribute to **NSF2MIDI**, the long-standing Japanese NSF-to-MIDI
+converter (version 0.14, with its English translation), which many of us used for years to
+study NES music. Its output was the reference for this rebuild: the velocity curve, note
+splitting on restarts and the overall MIDI layout follow its lead, and everything past
+that (expansion chips, loops, sheet music) builds on top.
+
+Thanks also to the [NESdev wiki](https://www.nesdev.org/wiki/) for the NSF format and the
+sound chip documentation this is built from, and to the authors of `nestest`.
+
+NES and Famicom are trademarks of Nintendo. Game music belongs to its owners; this tool
+does not include any.
