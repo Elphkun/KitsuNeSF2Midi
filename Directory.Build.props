@@ -1,0 +1,17 @@
+<Project>
+  <!-- Shared by every project in the solution. These fill in the exe's
+       Properties > Details tab in Windows Explorer. Bump Version for each release. -->
+  <PropertyGroup>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <Product>KitsuNeSF2Midi</Product>
+    <Authors>Reiji Kitsuoka</Authors>
+    <Company>Reiji Kitsuoka</Company>
+    <Copyright>Copyright (c) 2026 Reiji Kitsuoka</Copyright>
+    <Description>Converts NES and Famicom music (NSF) to MIDI and sheet music (MusicXML).</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <!-- Keep the version shown in Details as plain 1.0.0, without a +commit suffix. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+</Project>

@@ -394,5 +394,10 @@ that (expansion chips, loops, sheet music) builds on top.
 Thanks also to the [NESdev wiki](https://www.nesdev.org/wiki/) for the NSF format and the
 sound chip documentation this is built from, and to the authors of `nestest`.
 
+## License
+
+KitsuNeSF2Midi is released under the [MIT License](LICENSE): use it, change it, share it,
+or build on it, as long as the copyright notice comes along. It comes with no warranty.
+
 NES and Famicom are trademarks of Nintendo. Game music belongs to its owners; this tool
 does not include any.

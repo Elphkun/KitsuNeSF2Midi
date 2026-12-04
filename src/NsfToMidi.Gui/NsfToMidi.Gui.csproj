@@ -6,7 +6,6 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>KitsuNeSF2Midi</AssemblyName>
-    <Product>KitsuNeSF2Midi</Product>
     <Title>KitsuNeSF2Midi</Title>
     <!-- The icon lives at the solution root; this puts it on the .exe. -->
     <ApplicationIcon>..\..\KitsuNeSF2Midi.ico</ApplicationIcon>
