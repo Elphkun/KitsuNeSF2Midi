@@ -95,6 +95,8 @@ public static class Quantizer
         public bool Triplets { get; init; } = true;
         /// <summary>Write swung (long-short) pairs as even notes with a "Swing" marking.</summary>
         public bool Swing { get; init; } = true;
+        /// <summary>Let the grid follow a driver that now and then holds a step a frame longer.</summary>
+        public bool Slips { get; init; } = true;
     }
 
     /// <summary>How much better half the step (with triplets) must fit to replace the detected step.</summary>
@@ -113,18 +115,28 @@ public static class Quantizer
         var grid = BeatGrid.Detect(onsets, song.FrameRate,
             options.UnitFrames, options.UnitsPerQuarter, null, options.BarPhase);
         grid = grid.SnapTempoChangesToBars();
+        var detected = grid;
+        if (options.Slips) grid = grid.WithSlips(onsets);
         // Triplets are per quarter-note beat, so a forced meter must be whole quarters.
         bool quarterMeter = options.BeatsPerBar == null || options.BeatsPerBar.Value * 4 % options.BeatType == 0;
+
+        // A step that's really two (straight sixteenths plus triplets, swung notes or slips
+        // between them) can look like one coarse step with notes off it, so half the step is
+        // tried too; it has to fit clearly better.
+        BeatGrid? half = null;
+        if (options.UnitFrames == null && options.UnitsPerQuarter == null && !grid.HasTempoChanges && grid.Fit < 0.9
+            && detected.UnitFrames / 2 >= 2.5)
+        {
+            half = BeatGrid.Detect(onsets, song.FrameRate, detected.UnitFrames / 2, null, null, options.BarPhase).WithAlternatives(grid.Alternatives);
+            if (options.Slips)
+            {
+                var slipped = half.WithSlips(onsets);
+                if (slipped.HasSlips && slipped.Fit >= grid.Fit + HalfStepGain) { grid = slipped; half = null; }
+                else half = slipped;
+            }
+        }
         if ((options.Triplets && quarterMeter) || options.Swing)
         {
-            // A step that's really two (straight sixteenths plus triplets or swung notes between
-            // them) can look like one coarse step with notes off it, so half the step is tried
-            // too; it has to fit clearly better.
-            BeatGrid? half = null;
-            if (options.UnitFrames == null && options.UnitsPerQuarter == null && !grid.HasTempoChanges && grid.Fit < 0.9
-                && grid.UnitFrames / 2 >= 2.5)
-                half = BeatGrid.Detect(onsets, song.FrameRate, grid.UnitFrames / 2, null, null, options.BarPhase).WithAlternatives(grid.Alternatives);
-
             BeatGrid Best(Func<BeatGrid, BeatGrid> refine, Func<BeatGrid, bool> took)
             {
                 var g = refine(grid);
@@ -263,7 +275,7 @@ public static class Quantizer
             };
 
             if (g.Count == 1) q.Keys.Add(key);
-            else if (main.End - main.Start >= 0.75 * unitLen)
+            else if (main.End - main.Start >= 0.75 * unitLen || IsOrnament(g, unitLen))
             {
                 // Short notes leading into a held one are grace notes.
                 q.Keys.Add(key);
@@ -302,6 +314,20 @@ public static class Quantizer
             if (merged[i].End > merged[i + 1].Start)
                 merged[i].Length = merged[i + 1].Start - merged[i].Start;
         return merged;
+    }
+
+    /// <summary>
+    /// Quick notes leading into a longer one in the same step (a harpsichord-style grace
+    /// note or mordent: 3 frames then 5 on an 8-frame step), as opposed to an arpeggio of
+    /// equally short notes. Each leading note is at most 40% of the step and shorter than
+    /// the main note, which lasts at least half the step.
+    /// </summary>
+    private static bool IsOrnament(List<ExtractedNote> g, double unitLen)
+    {
+        var main = g[^1];
+        double mainLen = main.End - main.Start;
+        if (mainLen < 0.5 * unitLen) return false;
+        return g.Take(g.Count - 1).All(n => n.End - n.Start <= 0.4 * unitLen && n.End - n.Start < mainLen);
     }
 
     /// <summary>Decide the written pitch and articulation from how the pitch moves.</summary>

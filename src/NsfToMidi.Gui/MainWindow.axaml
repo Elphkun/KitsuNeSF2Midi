@@ -115,6 +115,8 @@
                   ToolTip.Tip="Beats whose notes fall in threes are written as triplets. Off: every beat uses the straight step." />
         <CheckBox Content="Swing as even notes with a Swing mark" IsChecked="{Binding Swing}"
                   ToolTip.Tip="A song that plays its pairs long-short is written as even notes marked Swing (the quantized MIDI still swings). Off: the late notes are written where they fall." />
+        <CheckBox Content="Follow timing slips" IsChecked="{Binding Slips}"
+                  ToolTip.Tip="Some drivers (Maniac Mansion's) now and then hold a step one frame longer. On: the grid follows, so bars stay lined up. Off: one fixed step for the whole song." />
         <TextBlock Text="Other steps to try (fit):" Classes="hint" Margin="0,8,0,4" IsVisible="{Binding HasSuggestions}" />
         <ItemsControl ItemsSource="{Binding Suggestions}">
           <ItemsControl.ItemsPanel>

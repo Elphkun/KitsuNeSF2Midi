@@ -72,7 +72,7 @@ public sealed class BeatGrid
 
     private double LinearUnits(double seconds)
     {
-        if (!HasTempoChanges) return (seconds - OriginSeconds) / UnitSeconds;
+        if (!HasTempoChanges) return (Warp(seconds) - OriginSeconds) / UnitSeconds;
         var s = SectionAtSeconds(seconds);
         return s.FromUnit + (seconds - s.StartSeconds) / s.UnitSeconds;
     }
@@ -81,9 +81,126 @@ public sealed class BeatGrid
     public double SecondsAt(double unit)
     {
         unit = Unswing(unit);
-        if (!HasTempoChanges) return OriginSeconds + unit * UnitSeconds;
+        if (!HasTempoChanges) return Unwarp(OriginSeconds + unit * UnitSeconds);
         var s = SectionAtUnit(unit);
         return s.StartSeconds + (unit - s.FromUnit) * s.UnitSeconds;
+    }
+
+    // ---- Slips ----
+    // Some drivers (Maniac Mansion's) run on a whole number of frames per step but now and
+    // then hold a step one frame longer, at no steady rate. A fixed grid drifts against that.
+    // Slips let the grid follow: the time warp below takes the extra frames out, so the
+    // music after a slip lines up with the bars again.
+
+    /// <summary>
+    /// The time warp, as knots (real seconds, seconds taken out so far), straight lines
+    /// between them. Empty when the grid has no slips.
+    /// </summary>
+    public IReadOnlyList<(double Seconds, double Offset)> Slips { get; init; } = Array.Empty<(double, double)>();
+    public bool HasSlips => Slips.Count > 0;
+    /// <summary>How many times the grid stepped to follow the music.</summary>
+    public int SlipCount => Slips.Count / 2;
+
+    private double OffsetAt(double t)
+    {
+        var k = Slips;
+        if (k.Count == 0 || t <= k[0].Seconds) return 0;
+        if (t >= k[^1].Seconds) return k[^1].Offset;
+        int lo = 0, hi = k.Count - 1;
+        while (hi - lo > 1) { int m = (lo + hi) / 2; if (k[m].Seconds <= t) lo = m; else hi = m; }
+        var (t0, o0) = k[lo]; var (t1, o1) = k[hi];
+        return t1 <= t0 ? o1 : o0 + (o1 - o0) * (t - t0) / (t1 - t0);
+    }
+
+    /// <summary>Real time to time on the even grid (the slips taken out).</summary>
+    private double Warp(double t) => HasSlips ? t - OffsetAt(t) : t;
+
+    /// <summary>Even-grid time back to real time.</summary>
+    private double Unwarp(double w)
+    {
+        var k = Slips;
+        if (k.Count == 0 || w <= k[0].Seconds - k[0].Offset) return w;
+        if (w >= k[^1].Seconds - k[^1].Offset) return w + k[^1].Offset;
+        int lo = 0, hi = k.Count - 1;
+        while (hi - lo > 1) { int m = (lo + hi) / 2; if (k[m].Seconds - k[m].Offset <= w) lo = m; else hi = m; }
+        double w0 = k[lo].Seconds - k[lo].Offset, w1 = k[hi].Seconds - k[hi].Offset;
+        double f = w1 <= w0 ? 1 : (w - w0) / (w1 - w0);
+        return k[lo].Seconds + f * (k[hi].Seconds - k[lo].Seconds);
+    }
+
+    /// <summary>Slips must lift the fit by this much to be used.</summary>
+    public const double MinSlipGain = 0.02;
+    /// <summary>At most one slip per this many beats on average; more means the step itself is fractional.</summary>
+    public const double MinBeatsPerSlip = 1.0;
+
+    /// <summary>
+    /// If the music runs on a whole number of frames per step with a stray extra (or missing)
+    /// frame here and there, the grid on that whole step with slips that follow the strays.
+    /// Otherwise this grid.
+    /// </summary>
+    public BeatGrid WithSlips(IReadOnlyList<Onset> onsets)
+    {
+        if (HasTempoChanges || HasSwing || HasTriplets || HasSlips || StraightStep != 1 || onsets.Count < 16) return this;
+        double step = UnitFrames;
+        int si = (int)Math.Round(step);
+        if (si < 3 || Math.Abs(step - si) > 0.25) return this;
+
+        // Onsets in frames, merged where channels start together.
+        var byFrame = new SortedDictionary<double, double>();
+        foreach (var o in onsets)
+        {
+            double f = Math.Round(o.Seconds * FrameRate * 4) / 4;
+            byFrame[f] = byFrame.GetValueOrDefault(f) + o.Weight;
+        }
+        var fr = byFrame.Keys.ToArray();
+        var wt = byFrame.Values.ToArray();
+
+        double Res(double f, double origin) { double x = f - origin; return x - si * Math.Round(x / si); }
+
+        // Where the even grid starts: the phase that fits the opening best.
+        double origin = 0, bestScore = -1;
+        int head = Math.Min(fr.Length, 48);
+        for (double ph = 0; ph < si; ph += 0.25)
+        {
+            double sc = 0;
+            for (int i = 0; i < head; i++) if (Math.Abs(Res(fr[i], ph)) <= 0.5) sc += wt[i];
+            if (sc > bestScore + 1e-9) { bestScore = sc; origin = ph; }
+        }
+
+        // Walk the onsets. When one lands off the grid by a frame or so and the next few
+        // agree with it, step the grid there.
+        var knots = new List<(double, double)>();
+        double offset = 0;
+        const int Look = 4, Need = 2;
+        for (int i = 0; i < fr.Length; i++)
+        {
+            double r = Res(fr[i], origin + offset);
+            if (Math.Abs(r) < 0.75 || Math.Abs(r) > si / 3.0) continue;
+            double d = Math.Round(r * 4) / 4;
+            int better = 0, worse = 0;
+            for (int j = i + 1; j < fr.Length && j <= i + Look; j++)
+            {
+                double now = Math.Abs(Res(fr[j], origin + offset)), then = Math.Abs(Res(fr[j], origin + offset + d));
+                if (then + 0.25 < now) better++; else if (now + 0.25 < then) worse++;
+            }
+            if (better < Need || better <= worse) continue;
+            double a = i > 0 ? fr[i - 1] : fr[i] - 1;
+            knots.Add((a / FrameRate, offset / FrameRate));
+            offset += d;
+            knots.Add((fr[i] / FrameRate, offset / FrameRate));
+        }
+        if (knots.Count == 0) return this;
+
+        BeatGrid Make(double fit) => new()
+        {
+            UnitSeconds = si / FrameRate, OriginSeconds = origin / FrameRate, UnitsPerQuarter = UnitsPerQuarter,
+            BeatsPerBar = BeatsPerBar, BeatType = BeatType, BarPhase = BarPhase, Fit = fit, FrameRate = FrameRate,
+            Alternatives = Alternatives, Slips = knots,
+        };
+        double fit = GridFit(onsets, Make(0));
+        double beats = (fr[^1] - fr[0]) / (si * UnitsPerQuarter);
+        if (fit < Fit + MinSlipGain || beats / (knots.Count / 2) < MinBeatsPerSlip) return this;
+        return Make(fit);
     }
 
     // ---- Swing ----
@@ -255,6 +372,7 @@ public sealed class BeatGrid
         Fit = fit ?? Fit, FrameRate = FrameRate, Alternatives = alternatives ?? Alternatives, Sections = sections ?? Sections,
         StraightStep = StraightStep, TripletStep = TripletStep, BeatAnchor = BeatAnchor, TripletBeats = TripletBeats,
         SwingSpan = swingSpan ?? SwingSpan, SwingRatio = swingRatio ?? SwingRatio, SwingAnchor = swingAnchor ?? SwingAnchor,
+        Slips = Slips,
     };
 
     /// <summary>
@@ -276,6 +394,7 @@ public sealed class BeatGrid
             UnitSeconds = UnitSeconds / ss, OriginSeconds = OriginSeconds, UnitsPerQuarter = r, BeatsPerBar = BeatsPerBar,
             BeatType = BeatType, BarPhase = BarPhase * ss, Fit = fit, FrameRate = FrameRate, Alternatives = Alternatives,
             Sections = sections, StraightStep = ss, TripletStep = ts, BeatAnchor = anchor, TripletBeats = triplets,
+            Slips = Slips,
         };
         var fine = Make(0, new HashSet<int>(), Fit);
         var units = onsets.Select(o => (u: fine.ToUnits(o.Seconds), o.Weight)).ToList();
@@ -340,7 +459,7 @@ public sealed class BeatGrid
     }
 
     public override string ToString() =>
-        $"{BeatBpm:F1} BPM{(IsCompound ? " (dotted quarter)" : "")}, {Meter}, unit = {StepFrames:F3} frames (1/{StraightUnitsPerQuarter * 4} note){(HasTriplets ? $", triplets in {TripletBeats.Count} beats" : "")}{(HasSwing ? $", swing {SwingNoteName}s {SwingRatio:P0}" : "")}, fit {Fit:P0}";
+        $"{BeatBpm:F1} BPM{(IsCompound ? " (dotted quarter)" : "")}, {Meter}, unit = {StepFrames:F3} frames (1/{StraightUnitsPerQuarter * 4} note){(HasTriplets ? $", triplets in {TripletBeats.Count} beats" : "")}{(HasSwing ? $", swing {SwingNoteName}s {SwingRatio:P0}" : "")}{(HasSlips ? $", follows {SlipCount} timing slips" : "")}, fit {Fit:P0}";
 
     /// <param name="frameRate">PLAY calls per second (the frame rate of the log).</param>
     /// <param name="unitFrames">Force the unit length in frames instead of detecting it.</param>

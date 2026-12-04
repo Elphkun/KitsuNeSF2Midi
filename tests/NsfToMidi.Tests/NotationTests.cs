@@ -307,6 +307,36 @@ public class NotationTests
     }
 
     [Fact]
+    public void GridFollowsStrayExtraFrames()
+    {
+        // 8-frame sixteenths, but now and then a step lasts 9 frames (as in Maniac Mansion 7),
+        // at no steady rate.
+        var onsets = new List<Onset>();
+        var rng = new Random(7);
+        int frame = 0;
+        var slipAt = new HashSet<int>();
+        for (int step = 0; step < 600; step++)
+        {
+            if (step % 2 == 0 || rng.Next(3) == 0) onsets.Add(new Onset(frame / Fps, 0.5));
+            int len = 8;
+            if (rng.Next(9) == 0) { len = 9; slipAt.Add(step); }
+            frame += len;
+        }
+        var plain = BeatGrid.Detect(onsets, Fps);
+        var g = plain.WithSlips(onsets);
+        Assert.True(g.HasSlips);
+        Assert.True(g.Fit > 0.98, $"fit {g.Fit:P0} (was {plain.Fit:P0})");
+        Assert.True(g.Fit > plain.Fit + BeatGrid.MinSlipGain);
+        Assert.InRange(g.StepFrames, 7.99, 8.01);
+        // Time maps back the same way it went in.
+        foreach (var o in onsets.Take(200))
+            Assert.Equal(o.Seconds, g.SecondsAt(g.ToUnits(o.Seconds)), 6);
+        // A song on an even step has nothing to follow.
+        var even = Enumerable.Range(0, 300).Select(i => new Onset(i * 8 / Fps, 0.5)).ToList();
+        Assert.False(BeatGrid.Detect(even, Fps).WithSlips(even).HasSlips);
+    }
+
+    [Fact]
     public void TripletsAreWrittenWithBrackets()
     {
         // Gargoyles' Quest 2 song 12 switches between straight sixteenths and triplets.

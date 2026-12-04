@@ -180,10 +180,17 @@ unless the note comes back louder or at a new pitch.
    plays sixteenths 8 + 6 frames) is written as even notes under a "Swing 16ths (4:3)"
    marking; the quantized MIDI still plays them long-short. Triplets win where they fit
    clearly better. `--no-swing` (or the GUI checkbox) turns this off.
+   **Timing slips:** some drivers run on a whole number of frames per step but now and
+   then hold a step one frame longer, at no steady rate (Maniac Mansion song 7: 8-frame
+   sixteenths with a stray 9 every so often). One fixed step drifts against that. The grid
+   then follows instead: where a note lands a frame late and the next few agree, it steps
+   with them, so the bars stay lined up (song 7 went from 82 % to 99 %). Slips are only
+   used when they lift the fit clearly. `--no-slips` (or the GUI checkbox) keeps one step.
 2. **Quantize.** Note starts and lengths snap to the grid; each channel is one voice.
 3. **Simplify.** Vibrato and envelopes are dropped. Sweeps become falloff/doit marks
    (written at the pitch they start from), slides into a note become scoop/plop. Short
-   notes leading into a held note become grace notes; fast arpeggios become chords; fast
+   notes leading into a held note become grace notes (also quick ornaments inside one
+   step, like 3 frames then 5 on an 8-frame step); fast arpeggios become chords; fast
    two-note warbles become one note with a trill mark.
    Loudness becomes dynamics (pp to ff), smoothed so echoes and loud-soft accents don't add markings (a new level has to last a while).
 4. **Meter.** Music repeats in whole bars, so the converter checks how often notes come
@@ -214,9 +221,10 @@ or the driver's timing wobbles), or the bars are shifted, override the guesses:
 - `--staff single` keeps every part on one staff (by default very wide parts get two).
 - `--no-triplets` writes every beat on the straight grid.
 - `--no-swing` writes swung notes where they fall instead of even notes marked Swing.
+- `--no-slips` keeps one fixed grid step even when the driver now and then adds a frame.
 
 Things that still need a human: rhythms that mix even and late notes (Maniac Mansion
-song 4 is written as triplets, which is exact but busy), small tempo drifts that aren't real tempo changes, and mid-song meter changes.
+song 4 is written as triplets, which is exact but busy), tempo drifts that are neither a steady step nor whole-frame slips, and mid-song meter changes.
 
 ## Test files
 
