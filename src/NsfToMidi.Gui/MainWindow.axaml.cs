@@ -25,9 +25,17 @@ public partial class MainWindow : Window
                 row.PropertyChanged += ChannelVisibilityChanged;
             UpdateHidden();
         };
+        // The step box's arrows: 0.5 frames, 0.01 with Ctrl, 0.001 with Shift. The increment is
+        // set from the modifier keys just before a click or arrow key reaches the box.
+        StepBox.AddHandler(PointerPressedEvent, (_, e) => SetStepIncrement(e.KeyModifiers), RoutingStrategies.Tunnel, true);
+        StepBox.AddHandler(PointerWheelChangedEvent, (_, e) => SetStepIncrement(e.KeyModifiers), RoutingStrategies.Tunnel, true);
+        StepBox.AddHandler(KeyDownEvent, (_, e) => SetStepIncrement(e.KeyModifiers), RoutingStrategies.Tunnel, true);
         AddHandler(DragDrop.DropEvent, OnDrop);
         AddHandler(DragDrop.DragOverEvent, (_, e) => e.DragEffects = e.Data.Contains(DataFormats.Files) ? DragDropEffects.Copy : DragDropEffects.None);
     }
+
+    private void SetStepIncrement(KeyModifiers mods) =>
+        StepBox.Increment = mods.HasFlag(KeyModifiers.Shift) ? 0.001m : mods.HasFlag(KeyModifiers.Control) ? 0.01m : 0.5m;
 
     // Channels left out of both outputs are hidden from the preview.
     private void ChannelVisibilityChanged(object? sender, PropertyChangedEventArgs e)

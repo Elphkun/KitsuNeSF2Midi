@@ -109,6 +109,27 @@ public sealed class BeatGrid
                 }
             }
 
+            // A long song on a fractional step (Totally Rad song 3 is 48/7 = 6.857 frames) can
+            // slip past the scan: 0.01 frame off adds up to several frames over a few minutes,
+            // so the right step never fits. Scoring short stretches separately forgives that
+            // drift; Refine then finds the exact step.
+            if (baseFit < 0.85)
+            {
+                var local = new List<(double s, double score)>();
+                for (double f = 2.5; f <= 32; f += 0.01)
+                {
+                    double tol = Math.Max(0.75, 0.2 * f);
+                    double chance = Math.Min(0.99, 2 * tol / f);
+                    double fit = FitInStretches(onsets, f * frame, tol * frame, 10);
+                    local.Add((f * frame, (fit - chance) / (1 - chance)));
+                }
+                double best = local.Max(x => x.score);
+                double localPick = local.Where(x => x.score >= best - 0.01).Max(x => x.s);
+                double u = Refine(onsets, localPick, frame);
+                double f2 = QuarterUnitFit(onsets, u);
+                if (f2 >= baseFit + 0.1) { unit = u; baseFit = f2; }
+            }
+
             // Steps a person might want instead, for the GUI and the summary.
             var alts = new List<(double, double)>();
             foreach (double r in new[] { 2.0, 1.5, 1.0, 2.0 / 3, 0.5, 1.0 / 3, 0.25 })
@@ -200,6 +221,21 @@ public sealed class BeatGrid
             double err = Math.Abs(u - Math.Round(u)) * step;
             total += o.Weight;
             if (err <= tolerance) near += o.Weight;
+        }
+        return total > 0 ? near / total : 0;
+    }
+
+    // FitAt over stretches of a few seconds, each with its own phase, weighted by onsets.
+    private static double FitInStretches(IReadOnlyList<Onset> onsets, double step, double tolerance, double seconds)
+    {
+        double total = 0, near = 0;
+        foreach (var g in onsets.GroupBy(o => (int)Math.Floor(o.Seconds / seconds)))
+        {
+            var part = g.ToList();
+            double w = part.Sum(o => o.Weight);
+            if (part.Count < 4) continue;
+            near += FitAt(part, step, tolerance) * w;
+            total += w;
         }
         return total > 0 ? near / total : 0;
     }

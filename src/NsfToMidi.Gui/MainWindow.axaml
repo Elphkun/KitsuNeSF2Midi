@@ -98,7 +98,8 @@
           <CheckBox Content="Find the step" IsChecked="{Binding AutoGrid}"
                     ToolTip.Tip="On: the step is detected for each song (shown in the box). Typing in the box turns this off." />
           <TextBlock Grid.Row="1" Text="Step (frames)" VerticalAlignment="Center" Margin="0,6,0,0" />
-          <NumericUpDown Grid.Row="1" Grid.Column="1" Value="{Binding GridFrames}" Minimum="1" Maximum="64" Increment="0.5" FormatString="0.###" Margin="0,6,0,0" />
+          <NumericUpDown x:Name="StepBox" Grid.Row="1" Grid.Column="1" Value="{Binding GridFrames}" Minimum="1" Maximum="64" Increment="0.5" FormatString="0.###" Margin="0,6,0,0"
+                         ToolTip.Tip="Arrows move by 0.5 frames. Hold Ctrl for 0.01, or Shift for 0.001 (some drivers use steps like 6.857)." />
           <TextBlock Grid.Row="2" Text="Steps per beat" VerticalAlignment="Center" Margin="0,6,0,0" />
           <ComboBox Grid.Row="2" Grid.Column="1" ItemsSource="{x:Static local:MainViewModel.UnitsPerBeatChoices}"
                     SelectedIndex="{Binding UnitsPerBeat}" HorizontalAlignment="Stretch" Margin="0,6,0,0" />

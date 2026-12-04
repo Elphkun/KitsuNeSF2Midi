@@ -101,6 +101,17 @@ public class NotationTests
     }
 
     [Fact]
+    public void FindsAFractionalStepInALongSong()
+    {
+        // Totally Rad song 3 advances 7 rows every 48 frames: a 6.857-frame step.
+        string path = Path.Combine(FindTestFiles(), "Totally_Rad.nsf");
+        if (!File.Exists(path)) return;
+        var a = SongExporter.Analyze(NsfFile.Load(path), 2, new ExportSettings());
+        Assert.InRange(a.Sheet.Grid.UnitFrames, 6.85, 6.865);
+        Assert.True(a.Sheet.Grid.Fit > 0.9, $"fit {a.Sheet.Grid.Fit:P0}");
+    }
+
+    [Fact]
     public void FindsWhereSongsLoopAndEnd()
     {
         string path = Path.Combine(FindTestFiles(), "Mega_Man_2.nsf");
