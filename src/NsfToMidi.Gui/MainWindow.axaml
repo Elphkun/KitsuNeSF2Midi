@@ -32,8 +32,11 @@
           <Button Content="{Binding ExportButtonText}" Click="OnExport" Classes="accent" IsEnabled="{Binding HasFile}" Margin="0,0,8,0" />
           <Button Content="Open score" Click="OnOpenScore" IsEnabled="{Binding HasFile}" Margin="0,0,8,0"
                   ToolTip.Tip="Opens this song's score in your notation app (MuseScore, Finale...)" />
-          <Button Content="Listen" Click="OnListen" IsEnabled="{Binding HasFile}"
-                  ToolTip.Tip="Plays a rough preview of the song in your audio player" />
+          <Button Content="{Binding ListenButtonText}" Click="OnListen" IsEnabled="{Binding HasFile}" MinWidth="64"
+                  ToolTip.Tip="Plays a rough preview of the song. Press again to cancel or stop." />
+          <ProgressBar Minimum="0" Maximum="100" Value="{Binding ListenProgress}" IsVisible="{Binding Listening}"
+                       Width="100" Margin="8,0,0,0" VerticalAlignment="Center" />
+          <TextBlock Text="{Binding ListenText}" Classes="hint" Margin="8,0,0,0" VerticalAlignment="Center" />
         </WrapPanel>
         <StackPanel Orientation="Horizontal" Spacing="8">
           <ProgressBar IsIndeterminate="True" IsVisible="{Binding Busy}" Width="80" VerticalAlignment="Center" />

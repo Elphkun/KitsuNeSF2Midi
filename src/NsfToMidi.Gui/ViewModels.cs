@@ -122,7 +122,7 @@ public sealed class MainViewModel : Observable
     public string Info { get => _info; private set => Set(ref _info, value); }
     public bool HasFile => _nsf != null;
 
-    public SongItem? SelectedSong { get => _selected; set { if (Set(ref _selected, value)) Schedule(); } }
+    public SongItem? SelectedSong { get => _selected; set { if (Set(ref _selected, value)) { if (Listening) StopListening(); Schedule(); } } }
     public decimal Seconds { get => _seconds; set { if (Set(ref _seconds, Math.Clamp(value, 5, 900))) Schedule(); } }
     public bool Pal { get => _pal; set { if (Set(ref _pal, value)) Schedule(); } }
     public bool DetectLoop
@@ -255,6 +255,7 @@ public sealed class MainViewModel : Observable
 
     public void Open(string path)
     {
+        if (Listening) StopListening();
         try { _nsf = NsfFile.Load(path); }
         catch (Exception e) { Status = $"Can't read {Path.GetFileName(path)}: {e.Message}"; return; }
 
@@ -502,11 +503,100 @@ public sealed class MainViewModel : Observable
         return path;
     }
 
-    public string? WriteTempAudio()
+    // Listening.
+    private readonly WavPlayer _player = new();
+    private CancellationTokenSource? _renderCancel;
+    private DispatcherTimer? _playTimer;
+    private double _listenProgress;
+    private string _listenText = "";
+
+    /// <summary>True while the preview is being rendered or played; the Listen button then cancels or stops it.</summary>
+    public bool Listening => _renderCancel != null || _playTimer != null;
+    public string ListenButtonText => _renderCancel != null ? "Cancel" : _playTimer != null ? "Stop" : "Listen";
+    /// <summary>Rendering, then playback, progress in percent.</summary>
+    public double ListenProgress { get => _listenProgress; private set => Set(ref _listenProgress, value); }
+    public string ListenText { get => _listenText; private set => Set(ref _listenText, value); }
+
+    private void ListenChanged()
     {
-        if (Analysis == null) return null;
-        string path = Path.Combine(Path.GetTempPath(), $"{Path.GetFileNameWithoutExtension(NsfPath)} - {Analysis.Song + 1:D2} (preview).wav");
-        PreviewSynth.WriteWav(Analysis.Log, path, maxSeconds: Analysis.MidiEnd);
-        return path;
+        OnPropertyChanged(nameof(Listening));
+        OnPropertyChanged(nameof(ListenButtonText));
     }
+
+    /// <summary>
+    /// The Listen button: render the selected song in memory (showing progress), then play it.
+    /// Pressing it again while rendering cancels; while playing, stops.
+    /// </summary>
+    public async Task ListenAsync()
+    {
+        if (_renderCancel != null) { _renderCancel.Cancel(); return; }
+        if (_playTimer != null) { StopListening(); return; }
+        if (Analysis == null) return;
+        var analysis = Analysis;
+        const int rate = 44100;
+        var cancel = _renderCancel = new CancellationTokenSource();
+        ListenProgress = 0;
+        ListenText = "Rendering 0%";
+        ListenChanged();
+        var progress = new Progress<double>(f =>
+        {
+            if (_renderCancel != cancel) return;
+            ListenProgress = f * 100;
+            ListenText = $"Rendering {f * 100:F0}%";
+        });
+        byte[]? wav = null;
+        try
+        {
+            wav = await Task.Run(() => PreviewSynth.ToWav(
+                PreviewSynth.Render(analysis.Log, rate, analysis.MidiEnd, progress, cancel.Token), rate));
+        }
+        catch (OperationCanceledException) { ListenText = ""; }
+        catch (Exception e) { ListenText = ""; Status = "Preview failed: " + e.Message; }
+        finally
+        {
+            _renderCancel = null;
+            cancel.Dispose();
+            ListenChanged();
+        }
+        if (wav == null) return;
+
+        var length = TimeSpan.FromSeconds((wav.Length - 44) / 2.0 / rate);
+        if (!WavPlayer.Supported)
+        {
+            // No built-in player here: fall back to a temp file in the default audio app.
+            string path = Path.Combine(Path.GetTempPath(), $"{Path.GetFileNameWithoutExtension(NsfPath)} - {analysis.Song + 1:D2} (preview).wav");
+            File.WriteAllBytes(path, wav);
+            ListenText = "";
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true }); }
+            catch (Exception e) { Status = $"Couldn't open {Path.GetFileName(path)}: {e.Message}"; }
+            return;
+        }
+        try { _player.Play(wav, length); }
+        catch (Exception e) { ListenText = ""; Status = e.Message; return; }
+        string total = Clock(length);
+        _playTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        _playTimer.Tick += (_, _) =>
+        {
+            if (!_player.Playing) { StopListening(); return; }
+            ListenProgress = _player.Position / length * 100;
+            ListenText = $"Song {analysis.Song + 1}: {Clock(_player.Position)} / {total}";
+        };
+        _playTimer.Start();
+        ListenProgress = 0;
+        ListenText = $"Song {analysis.Song + 1}: 0:00 / {total}";
+        ListenChanged();
+    }
+
+    /// <summary>Stop the preview (rendering or playing).</summary>
+    public void StopListening()
+    {
+        _renderCancel?.Cancel();
+        _player.Stop();
+        if (_playTimer != null) { _playTimer.Stop(); _playTimer = null; }
+        ListenText = "";
+        ListenProgress = 0;
+        ListenChanged();
+    }
+
+    private static string Clock(TimeSpan t) => $"{(int)t.TotalMinutes}:{t.Seconds:D2}";
 }

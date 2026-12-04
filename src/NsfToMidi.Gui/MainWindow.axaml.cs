@@ -82,7 +82,7 @@ public partial class MainWindow : Window
     }
 
     private void OnOpenScore(object? sender, RoutedEventArgs e) => Launch(ViewModel.WriteTempScore());
-    private void OnListen(object? sender, RoutedEventArgs e) => Launch(ViewModel.WriteTempAudio());
+    private async void OnListen(object? sender, RoutedEventArgs e) => await ViewModel.ListenAsync();
 
     private void Launch(string? path)
     {

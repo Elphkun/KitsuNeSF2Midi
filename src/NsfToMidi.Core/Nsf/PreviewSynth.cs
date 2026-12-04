@@ -18,23 +18,39 @@ public static class PreviewSynth
     private static readonly int[] NoisePeriods = { 4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068 };
 
     /// <param name="maxSeconds">Stop after this long (e.g. where the MIDI ends), or null for the whole log.</param>
-    public static void WriteWav(SoundLog log, string path, int sampleRate = 44100, double? maxSeconds = null)
+    public static void WriteWav(SoundLog log, string path, int sampleRate = 44100, double? maxSeconds = null) =>
+        File.WriteAllBytes(path, ToWav(Render(log, sampleRate, maxSeconds), sampleRate));
+
+    /// <summary>Render the log to 16-bit mono samples.</summary>
+    /// <param name="maxSeconds">Stop after this long (e.g. where the MIDI ends), or null for the whole log.</param>
+    /// <param name="progress">Gets the fraction done (0 to 1) every few hundred frames.</param>
+    public static short[] Render(SoundLog log, int sampleRate = 44100, double? maxSeconds = null,
+        IProgress<double>? progress = null, CancellationToken cancel = default)
     {
-        // Four snapshots per frame, matching the APU's own envelope clock.
-        var frames = ApuFrameDecoder.Decode(log, 4).ToList();
-        if (maxSeconds is double max && max * log.FrameRate * 4 < frames.Count)
-            frames = frames.Take((int)Math.Ceiling(max * log.FrameRate * 4)).ToList();
+        // Four snapshots per frame, matching the APU's own envelope clock. Frames are decoded and
+        // played in one pass, so progress covers the whole job.
+        int total = log.Frames * 4;
+        if (maxSeconds is double max && max * log.FrameRate * 4 < total)
+            total = Math.Max(0, (int)Math.Ceiling(max * log.FrameRate * 4));
+        var frames = ApuFrameDecoder.Decode(log, 4).Take(total);
         int samplesPerFrame = (int)Math.Round(sampleRate / log.FrameRate / 4);
-        var pcm = new short[frames.Count * samplesPerFrame];
+        var pcm = new short[total * samplesPerFrame];
         double cpuPerSample = log.CpuClock / sampleRate;
 
         double p1 = 0, p2 = 0, tri = 0, noiseAcc = 0, v1 = 0, v2 = 0, saw = 0;
         int lfsr = 1;
-        int n = 0;
-        var xPhase = new double[frames.Count > 0 ? frames[0].Extra.Count : 0];
+        int n = 0, done = 0;
+        double[]? xPhase = null;
 
         foreach (var f in frames)
         {
+            xPhase ??= new double[f.Extra.Count];
+            if (n + samplesPerFrame > pcm.Length) Array.Resize(ref pcm, Math.Max(pcm.Length * 2, n + samplesPerFrame));
+            if (++done % 256 == 0)
+            {
+                cancel.ThrowIfCancellationRequested();
+                progress?.Report(Math.Min(1.0, (double)done / Math.Max(1, total)));
+            }
             for (int s = 0; s < samplesPerFrame; s++, n++)
             {
                 double outP1 = Pulse(f.Pulse1, ref p1, cpuPerSample);
@@ -95,12 +111,24 @@ public static class PreviewSynth
             }
         }
 
-        using var w = new BinaryWriter(File.Create(path));
-        w.Write("RIFF"u8); w.Write(36 + pcm.Length * 2); w.Write("WAVE"u8);
-        w.Write("fmt "u8); w.Write(16); w.Write((short)1); w.Write((short)1);
-        w.Write(sampleRate); w.Write(sampleRate * 2); w.Write((short)2); w.Write((short)16);
-        w.Write("data"u8); w.Write(pcm.Length * 2);
-        foreach (var v in pcm) w.Write(v);
+        if (n < pcm.Length) Array.Resize(ref pcm, n);
+        progress?.Report(1.0);
+        return pcm;
+    }
+
+    /// <summary>Wrap 16-bit mono samples in a WAV (RIFF) file image.</summary>
+    public static byte[] ToWav(short[] pcm, int sampleRate = 44100)
+    {
+        var ms = new MemoryStream(44 + pcm.Length * 2);
+        using (var w = new BinaryWriter(ms))
+        {
+            w.Write("RIFF"u8); w.Write(36 + pcm.Length * 2); w.Write("WAVE"u8);
+            w.Write("fmt "u8); w.Write(16); w.Write((short)1); w.Write((short)1);
+            w.Write(sampleRate); w.Write(sampleRate * 2); w.Write((short)2); w.Write((short)16);
+            w.Write("data"u8); w.Write(pcm.Length * 2);
+            foreach (var v in pcm) w.Write(v);
+        }
+        return ms.ToArray();
     }
 
     private static double Vrc6Pulse(ChannelState c, ref double phase, double cpuPerSample)

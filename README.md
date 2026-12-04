@@ -63,7 +63,10 @@ macOS and Linux). Open an NSF with the button or drop it on the window.
   is shaded orange between the repeat signs; after the backward repeat the roll is greyed
   (that part is only in the MIDI). It updates as you change settings.
 - **Open score** opens the current song in your notation app (whatever opens .musicxml),
-  and **Listen** plays a rough audio preview.
+  and **Listen** plays a rough audio preview right in the app, with no file written. A bar
+  shows the rendering progress, then the playing time. Press the button again (it reads
+  Cancel, then Stop) to stop; picking another song stops it too. On systems other than
+  Windows the preview opens in your audio player from a temp WAV instead.
 
 ## Projects
 

@@ -59,6 +59,35 @@ public class NsfPlayerTests
         Assert.Equal(ExpansionChips.None, nsf.Chips);
     }
 
+    [Fact]
+    public void PreviewRendersInMemoryWithProgress()
+    {
+        string path = TestFiles.Find("Mega_Man_2.nsf");
+        if (!File.Exists(path)) return;
+        var log = new NsfPlayer(NsfFile.Load(path)).Run(1, 60 * 5);
+        var reports = new List<double>();
+        var pcm = PreviewSynth.Render(log, 44100, maxSeconds: 3, progress: new SyncProgress(reports.Add));
+        // 3 seconds of samples (to within a frame), reported in rising steps that end at 1.
+        Assert.InRange(pcm.Length, 44100 * 3 - 800, 44100 * 3 + 800);
+        Assert.Contains(pcm, v => v != pcm[0]);
+        Assert.True(reports.Count > 2);
+        Assert.Equal(1.0, reports[^1]);
+        Assert.True(reports.Zip(reports.Skip(1)).All(p => p.Second >= p.First));
+        var wav = PreviewSynth.ToWav(pcm);
+        Assert.Equal(44 + pcm.Length * 2, wav.Length);
+        Assert.Equal("RIFF", System.Text.Encoding.ASCII.GetString(wav, 0, 4));
+        // A cancelled render stops.
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() => PreviewSynth.Render(log, cancel: cancel.Token));
+    }
+
+    // Progress<T> posts to a sync context; this one reports straight away.
+    private sealed class SyncProgress(Action<double> report) : IProgress<double>
+    {
+        public void Report(double value) => report(value);
+    }
+
     // Walk up from the test binary to the solution folder.
     private static string FindTestFiles()
     {

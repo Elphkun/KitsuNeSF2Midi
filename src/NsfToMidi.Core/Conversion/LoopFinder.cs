@@ -159,7 +159,7 @@ public static class LoopFinder
             bool attack = vol > prevVol[ch];
             prevVol[ch] = vol;
             if (c.Audible) silent = false;
-            ulong common = c.Audible ? (ulong)(c.Period & 0xFFFFFF) | ((ulong)c.Duty << 40) | (1UL << 48) : 0;
+            ulong common = c.Audible ? (ulong)(uint)(c.Period & 0xFFFFFF) | ((ulong)c.Duty << 40) | (1UL << 48) : 0;
             h[i, ch] = c.Audible ? common | ((ulong)c.Volume << 24) : 0;
             shape[i, ch] = c.Audible ? new Shape(true, c.Period, c.Duty, attack, 0) : default;
         }
