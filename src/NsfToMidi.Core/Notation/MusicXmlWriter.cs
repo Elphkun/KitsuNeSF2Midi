@@ -116,6 +116,22 @@ public static class MusicXmlWriter
         w.WriteEndDocument();
     }
 
+    /// <summary>A metronome mark (and the playback tempo) for the tempo at a unit, offset into the bar in units.</summary>
+    private static void WriteTempo(XmlWriter w, BeatGrid g, int unit, int offset)
+    {
+        w.WriteStartElement("direction"); w.WriteAttributeString("placement", "above");
+        w.WriteStartElement("direction-type");
+        w.WriteStartElement("metronome");
+        w.WriteElementString("beat-unit", "quarter");
+        if (g.IsCompound) w.WriteElementString("beat-unit-dot", null);
+        w.WriteElementString("per-minute", Math.Round(g.BeatBpmAt(unit)).ToString());
+        w.WriteEndElement();
+        w.WriteEndElement();
+        if (offset > 0) w.WriteElementString("offset", offset.ToString());
+        w.WriteStartElement("sound"); w.WriteAttributeString("tempo", g.BpmAt(unit).ToString("F2", System.Globalization.CultureInfo.InvariantCulture)); w.WriteEndElement();
+        w.WriteEndElement();
+    }
+
     private static void WritePart(XmlWriter w, QSong song, QPart part, string id, bool first, int barZero, int bars, NotationOptions o)
     {
         var g = song.Grid;
@@ -134,7 +150,7 @@ public static class MusicXmlWriter
 
         var shortBar = RepeatMarks.ShortLastBar(song);
         int scoreEnd = shortBar != null ? song.EndUnit!.Value : barZero + bars * upb;
-        var layouts = staves.Select(notes => Layout(notes, barZero, scoreEnd, upb)).ToList();
+        var layouts = staves.Select(notes => Layout(notes, barZero, scoreEnd, upb, g)).ToList();
         var nextKeys = staves.Select(NextDifferentKey).ToList();
 
         // Dynamics follow the general loudness, not every echo or accent: each note's band is
@@ -183,19 +199,7 @@ public static class MusicXmlWriter
                 }
                 w.WriteEndElement();
 
-                if (first)
-                {
-                    w.WriteStartElement("direction"); w.WriteAttributeString("placement", "above");
-                    w.WriteStartElement("direction-type");
-                    w.WriteStartElement("metronome");
-                    w.WriteElementString("beat-unit", "quarter");
-                    if (g.IsCompound) w.WriteElementString("beat-unit-dot", null);
-                    w.WriteElementString("per-minute", Math.Round(g.BeatBpm).ToString());
-                    w.WriteEndElement();
-                    w.WriteEndElement();
-                    w.WriteStartElement("sound"); w.WriteAttributeString("tempo", g.Bpm.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)); w.WriteEndElement();
-                    w.WriteEndElement();
-                }
+                if (first) WriteTempo(w, g, barZero, 0);
             }
 
             int barUnit = barZero + bar * upb;
@@ -212,6 +216,10 @@ public static class MusicXmlWriter
                 w.WriteEndElement();
             }
             if (song.RepeatStartUnit == barUnit) WriteBarline(w, "left", "heavy-light", "forward");
+            // Tempo changes: a metronome mark where each new tempo starts (on the top part only).
+            if (first)
+                foreach (var sec in g.Sections.Skip(1).Where(x => x.FromUnit >= barUnit && x.FromUnit < barUnit + barLength))
+                    WriteTempo(w, g, sec.FromUnit, sec.FromUnit - barUnit);
 
             for (int st = 0; st < staves.Count; st++)
             {
@@ -224,11 +232,20 @@ public static class MusicXmlWriter
 
                 var inBar = layouts[st].Where(s => s.bar == bar).OrderBy(s => s.pos).ToList();
                 bool wholeBarRest = inBar.Count == 1 && inBar[0].note == null;
-                foreach (var s in inBar)
+                for (int si = 0; si < inBar.Count; si++)
                 {
+                    var s = inBar[si];
+                    // Triplets: a bracket from the first to the last piece of each triplet beat.
+                    Tuplet? tup = null;
+                    if (s.triplet)
+                    {
+                        int beat = g.BeatIndex(barUnit + s.pos);
+                        bool Same(int j) => j >= 0 && j < inBar.Count && inBar[j].triplet && g.BeatIndex(barUnit + inBar[j].pos) == beat;
+                        tup = new Tuplet(!Same(si - 1), !Same(si + 1));
+                    }
                     if (s.note == null)
                     {
-                        WriteRest(w, s.len, g.UnitsPerQuarter, wholeBarRest, voice, staffNo);
+                        WriteRest(w, s.len, g.UnitsPerQuarter, wholeBarRest, voice, staffNo, tup);
                         continue;
                     }
                     var n = s.note;
@@ -255,7 +272,7 @@ public static class MusicXmlWriter
                                 shape: PitchShape.None, speller.Spell(gk, gnext), voice, staffNo);
                         }
 
-                    var (type, dots) = NoteType(s.len, g.UnitsPerQuarter);
+                    var (type, dots) = NoteType(s.len * (tup != null ? 1.5 : 1), g.UnitsPerQuarter);
                     for (int k = 0; k < n.Keys.Count; k++)
                     {
                         var pitch = speller.Spell(n.Keys[k], k == 0 && nextKeys[st].TryGetValue(n, out int nk) ? nk : null);
@@ -264,7 +281,7 @@ public static class MusicXmlWriter
                         WriteNote(w, part, id, n.Keys[k], s.len, type, dots, grace: false, chord: k > 0,
                             tieStart: s.tieStart, tieStop: s.tieStop,
                             shape: isStart && k == 0 && o.Articulations ? n.Shape : PitchShape.None,
-                            pitch, voice, staffNo, trill);
+                            pitch, voice, staffNo, trill, tup is { } tp ? tp with { Start = tp.Start && k == 0, Stop = tp.Stop && k == 0 } : null);
                     }
                 }
             }
@@ -343,20 +360,42 @@ public static class MusicXmlWriter
     }
 
     // Lay the notes out bar by bar, splitting at bar lines with ties.
-    private static List<(int bar, int pos, int len, QNote? note, bool tieStart, bool tieStop)> Layout(List<QNote> notes, int barZero, int end, int upb)
+    private static List<Seg> Layout(List<QNote> notes, int barZero, int end, int upb, BeatGrid g)
     {
-        var segments = new List<(int bar, int pos, int len, QNote? note, bool tieStart, bool tieStop)>();
-        int cursor = barZero;
-        foreach (var n in notes)
+        var segments = new List<Seg>();
+        // A triplet beat is written as triplets on this staff only if a note starts on a triplet
+        // position there: a staff playing plain eighths under another staff's triplets keeps
+        // its eighths. Where a note merely ends on a triplet position, its end moves to the
+        // nearest straight step instead (the start is what the ear follows).
+        var triplets = new HashSet<int>();
+        int ss = g.StraightStep;
+        bool Straight(int u) => ((u - g.BeatAnchor) % ss + ss) % ss == 0;
+        if (g.HasTriplets)
+            foreach (var n in notes)
+                if (g.IsTripletBeat(g.BeatIndex(n.Start)) && !Straight(n.Start)) triplets.Add(g.BeatIndex(n.Start));
+        int EndOf(int i)
         {
-            if (n.Start > cursor) AddSpan(segments, cursor, n.Start - cursor, null, barZero, upb);
+            var n = notes[i];
+            int e = n.End;
+            if (!g.HasTriplets || Straight(e) || triplets.Contains(g.BeatIndex(e))) return e;
+            int b0 = g.BeatStart(g.BeatIndex(e));
+            int snapped = b0 + (int)Math.Round((e - b0) / (double)ss) * ss;
+            if (snapped <= n.Start) snapped = Math.Max(b0, n.Start) + ss;
+            if (i + 1 < notes.Count && snapped > notes[i + 1].Start) snapped = notes[i + 1].Start;
+            return snapped > n.Start ? snapped : e;
+        }
+        int cursor = barZero;
+        for (int i = 0; i < notes.Count; i++)
+        {
+            var n = notes[i];
+            if (n.Start > cursor) AddSpan(segments, cursor, n.Start - cursor, null, barZero, upb, g, triplets);
             int start = Math.Max(n.Start, cursor);
-            int len = n.End - start;
+            int len = EndOf(i) - start;
             if (len <= 0) continue;
-            AddSpan(segments, start, len, n, barZero, upb);
+            AddSpan(segments, start, len, n, barZero, upb, g, triplets);
             cursor = start + len;
         }
-        if (cursor < end) AddSpan(segments, cursor, end - cursor, null, barZero, upb);
+        if (cursor < end) AddSpan(segments, cursor, end - cursor, null, barZero, upb, g, triplets);
         return segments;
     }
 
@@ -377,9 +416,14 @@ public static class MusicXmlWriter
         <= 3 => 0, <= 5 => 1, <= 7 => 2, <= 10 => 3, <= 13 => 4, _ => 5,
     };
 
-    /// <summary>Split a span into pieces that fit bars and written note values.</summary>
-    private static void AddSpan(List<(int bar, int pos, int len, QNote? note, bool tieStart, bool tieStop)> segs,
-        int start, int len, QNote? note, int barZero, int upb)
+    /// <summary>A piece of a note or rest within one bar. Triplet pieces are written at 2/3 of their shown value.</summary>
+    private readonly record struct Seg(int bar, int pos, int len, QNote? note, bool tieStart, bool tieStop, bool triplet = false);
+
+    /// <summary>Whether a piece starts and/or ends a triplet bracket (Start/Stop false: inside one).</summary>
+    private readonly record struct Tuplet(bool Start, bool Stop);
+
+    /// <summary>Split a span into pieces that fit bars, beats (for triplets) and written note values.</summary>
+    private static void AddSpan(List<Seg> segs, int start, int len, QNote? note, int barZero, int upb, BeatGrid g, HashSet<int> triplets)
     {
         int t = start;
         int endT = start + len;
@@ -389,16 +433,41 @@ public static class MusicXmlWriter
             int bar = (t - barZero) / upb;
             int pos = (t - barZero) % upb;
             int room = Math.Min(upb - pos, endT - t);
+            bool triplet = false;
+            int unit = 1;
+            if (g.HasTriplets)
+            {
+                int beat = g.BeatIndex(t);
+                if (triplets.Contains(beat))
+                {
+                    room = Math.Min(room, g.BeatStart(beat + 1) - t);
+                    // A note that fills the whole beat is just a quarter.
+                    triplet = !(t == g.BeatStart(beat) && room == g.UnitsPerQuarter);
+                    unit = triplet ? 1 : g.UnitsPerQuarter;
+                }
+                else
+                {
+                    // Straight beats run until the next triplet beat.
+                    int b = beat + 1;
+                    while (g.BeatStart(b) < t + room && !triplets.Contains(b)) b++;
+                    room = Math.Min(room, g.BeatStart(b) - t);
+                    // Pieces in whole straight steps (anything else would be unwritable).
+                    int offset = ((t - g.BeatAnchor) % g.StraightStep + g.StraightStep) % g.StraightStep;
+                    unit = Gcd(g.StraightStep, Gcd(room, offset));
+                }
+            }
             // Within the bar, split into note values that can be written (no 5/16 notes).
-            foreach (int piece in Pieces(room))
+            foreach (int piece in Pieces(room / unit).Select(p => p * unit))
             {
                 bool last = t + piece >= endT;
-                segs.Add((bar, pos, piece, note, note != null && !last, note != null && !firstPiece));
+                segs.Add(new Seg(bar, pos, piece, note, note != null && !last, note != null && !firstPiece, triplet));
                 firstPiece = false;
                 t += piece; pos += piece;
             }
         }
     }
+
+    private static int Gcd(int a, int b) { while (b != 0) (a, b) = (b, a % b); return Math.Abs(a); }
 
     // Writable lengths in units for a quarter of 4 units are 1,2,3,4,6,8,12,16; the
     // general rule is "a power of two, optionally dotted". Largest first.
@@ -415,7 +484,7 @@ public static class MusicXmlWriter
         }
     }
 
-    private static (string type, int dots) NoteType(int units, int upq)
+    private static (string type, int dots) NoteType(double units, int upq)
     {
         // Length in quarters.
         double q = units / (double)upq;
@@ -431,7 +500,7 @@ public static class MusicXmlWriter
         return ("quarter", 0);
     }
 
-    private static void WriteRest(XmlWriter w, int units, int upq, bool wholeBar, string voice, int? staff)
+    private static void WriteRest(XmlWriter w, int units, int upq, bool wholeBar, string voice, int? staff, Tuplet? tup = null)
     {
         w.WriteStartElement("note");
         w.WriteStartElement("rest");
@@ -441,17 +510,24 @@ public static class MusicXmlWriter
         w.WriteElementString("voice", voice);
         if (!wholeBar)
         {
-            var (type, dots) = NoteType(units, upq);
+            var (type, dots) = NoteType(units * (tup != null ? 1.5 : 1), upq);
             w.WriteElementString("type", type);
             for (int i = 0; i < dots; i++) w.WriteElementString("dot", null);
+            WriteTimeModification(w, tup);
         }
         if (staff != null) w.WriteElementString("staff", staff.ToString());
+        if (tup is { } t && (t.Start || t.Stop))
+        {
+            w.WriteStartElement("notations");
+            WriteTupletMark(w, t);
+            w.WriteEndElement();
+        }
         w.WriteEndElement();
     }
 
     private static void WriteNote(XmlWriter w, QPart part, string partId, int key, int units, string type, int dots,
         bool grace, bool chord, bool tieStart, bool tieStop, PitchShape shape, (string Step, int Alter, int Octave) pitch, string voice, int? staff,
-        (bool, string? accidental)? trill = null)
+        (bool, string? accidental)? trill = null, Tuplet? tup = null)
     {
         w.WriteStartElement("note");
         if (grace) { w.WriteStartElement("grace"); w.WriteAttributeString("slash", "yes"); w.WriteEndElement(); }
@@ -483,15 +559,18 @@ public static class MusicXmlWriter
         w.WriteElementString("voice", voice);
         w.WriteElementString("type", type);
         for (int i = 0; i < dots; i++) w.WriteElementString("dot", null);
+        WriteTimeModification(w, tup);
         if (part.IsDrums) w.WriteElementString("stem", "up");
         if (head != null) w.WriteElementString("notehead", head);
         if (staff != null) w.WriteElementString("staff", staff.ToString());
 
-        if (tieStart || tieStop || shape != PitchShape.None || trill != null)
+        bool tupMark = tup is { } tu && (tu.Start || tu.Stop);
+        if (tieStart || tieStop || shape != PitchShape.None || trill != null || tupMark)
         {
             w.WriteStartElement("notations");
             if (tieStop) { w.WriteStartElement("tied"); w.WriteAttributeString("type", "stop"); w.WriteEndElement(); }
             if (tieStart) { w.WriteStartElement("tied"); w.WriteAttributeString("type", "start"); w.WriteEndElement(); }
+            if (tupMark) WriteTupletMark(w, tup!.Value);
             if (trill is { } tr)
             {
                 w.WriteStartElement("ornaments");
@@ -516,4 +595,23 @@ public static class MusicXmlWriter
         w.WriteEndElement();
     }
 
+    // Three in the time of two.
+    private static void WriteTimeModification(XmlWriter w, Tuplet? tup)
+    {
+        if (tup == null) return;
+        w.WriteStartElement("time-modification");
+        w.WriteElementString("actual-notes", "3");
+        w.WriteElementString("normal-notes", "2");
+        w.WriteEndElement();
+    }
+
+    private static void WriteTupletMark(XmlWriter w, Tuplet t)
+    {
+        // A beat with a single triplet piece (rare) gets both.
+        if (t.Start)
+        {
+            w.WriteStartElement("tuplet"); w.WriteAttributeString("type", "start"); w.WriteAttributeString("bracket", "yes"); w.WriteEndElement();
+        }
+        if (t.Stop) { w.WriteStartElement("tuplet"); w.WriteAttributeString("type", "stop"); w.WriteEndElement(); }
+    }
 }

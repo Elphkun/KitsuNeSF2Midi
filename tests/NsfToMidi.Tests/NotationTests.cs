@@ -107,8 +107,38 @@ public class NotationTests
         string path = Path.Combine(FindTestFiles(), "Totally_Rad.nsf");
         if (!File.Exists(path)) return;
         var a = SongExporter.Analyze(NsfFile.Load(path), 2, new ExportSettings());
-        Assert.InRange(a.Sheet.Grid.UnitFrames, 6.85, 6.865);
+        Assert.InRange(a.Sheet.Grid.StepFrames, 6.85, 6.865);
         Assert.True(a.Sheet.Grid.Fit > 0.9, $"fit {a.Sheet.Grid.Fit:P0}");
+    }
+
+    [Fact]
+    public void FollowsATempoThatSpeedsUp()
+    {
+        // Marble Madness song 5 gets faster every ten bars or so, from about 120 to about 200 BPM.
+        string path = Path.Combine(FindTestFiles(), "Marble_Madness.nsf");
+        if (!File.Exists(path)) return;
+        var a = SongExporter.Analyze(NsfFile.Load(path), 4, new ExportSettings());
+        var g = a.Sheet.Grid;
+        Assert.True(g.Sections.Count >= 5, $"{g.Sections.Count} tempo sections");
+        Assert.True(g.Fit > 0.9, $"fit {g.Fit:P0}");
+        var bpms = g.Sections.Select(s => g.BpmAt(s.FromUnit)).ToList();
+        Assert.InRange(bpms[0], 110, 130);
+        Assert.True(bpms.Zip(bpms.Skip(1), (x, y) => y > x).All(up => up), string.Join(", ", bpms));
+        // Every change lands on a bar line, and the quantized MIDI and the score carry it.
+        Assert.All(g.Sections.Skip(1), s => Assert.Equal(0, ((s.FromUnit - g.BarPhase) % g.UnitsPerBar + g.UnitsPerBar) % g.UnitsPerBar));
+        string dir = Path.Combine(Path.GetTempPath(), "nsf2midi-tempo"); Directory.CreateDirectory(dir);
+        string xml = Path.Combine(dir, "mm5.musicxml");
+        MusicXmlWriter.Write(a.Sheet, xml);
+        Assert.Equal(g.Sections.Count, System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(xml), "<sound tempo=").Count);
+    }
+
+    [Fact]
+    public void SteadySongsKeepOneTempo()
+    {
+        string path = Path.Combine(FindTestFiles(), "Mega_Man_2.nsf");
+        if (!File.Exists(path)) return;
+        var a = SongExporter.Analyze(NsfFile.Load(path), 1, new ExportSettings());
+        Assert.False(a.Sheet.Grid.HasTempoChanges);
     }
 
     [Fact]
@@ -242,9 +272,85 @@ public class NotationTests
         string path = Path.Combine(FindTestFiles(), "Maniac_Mansion.nsf");
         if (!File.Exists(path)) return;
         var a = SongExporter.Analyze(NsfFile.Load(path), 2, new ExportSettings { Seconds = 120 });
-        Assert.InRange(a.Sheet.Grid.UnitFrames, 6.2, 6.4);
+        Assert.InRange(a.Sheet.Grid.StepFrames, 6.2, 6.4);
         Assert.True(a.Sheet.Grid.Fit >= 0.9);
         Assert.NotEmpty(a.Sheet.Grid.Alternatives);
+    }
+
+    [Fact]
+    public void BeatsWithNotesInThreesBecomeTriplets()
+    {
+        // A 24-frame quarter: sixteenths (6 frames) in even beats, triplet eighths (8 frames) in odd ones.
+        var onsets = new List<Onset>();
+        for (int beat = 0; beat < 64; beat++)
+        {
+            int[] offs = beat % 2 == 0 ? new[] { 0, 6, 12, 18 } : new[] { 0, 8, 16 };
+            foreach (int f in offs) onsets.Add(new Onset((beat * 24 + f) / Fps, 0.5));
+        }
+        var straight = BeatGrid.Detect(onsets, Fps, unitFrames: 6.0);
+        Assert.True(straight.Fit < 0.8);
+        var g = straight.WithTriplets(onsets);
+        Assert.True(g.HasTriplets);
+        Assert.True(g.Fit > 0.99, $"fit {g.Fit:P0}");
+        Assert.InRange(g.StepFrames, 5.99, 6.01);
+        Assert.Equal(32, g.TripletBeats.Count);
+        foreach (var o in onsets)
+        {
+            int u = g.Quantize(o.Seconds);
+            int beat = g.BeatIndex(u);
+            Assert.Equal(0, (u - g.BeatStart(beat)) % g.StepAt(u));
+            Assert.True(g.IsOnGrid(o.Seconds));
+        }
+        // Straight songs stay straight.
+        var plain = onsets.Where(o => Math.Round(o.Seconds * Fps) % 24 % 6 == 0 && Math.Round(o.Seconds * Fps) / 24 % 2 == 0).ToList();
+        Assert.False(BeatGrid.Detect(plain, Fps, unitFrames: 6.0).WithTriplets(plain).HasTriplets);
+    }
+
+    [Fact]
+    public void TripletsAreWrittenWithBrackets()
+    {
+        // Gargoyles' Quest 2 song 12 switches between straight sixteenths and triplets.
+        string path = Path.Combine(FindTestFiles(), "Gargoyles_Quest_2.nsf");
+        if (!File.Exists(path)) return;
+        var a = SongExporter.Analyze(NsfFile.Load(path), 11, new ExportSettings());
+        var g = a.Sheet.Grid;
+        Assert.True(g.HasTriplets);
+        Assert.True(g.Fit > 0.9, $"fit {g.Fit:P0}");
+        Assert.InRange(g.StepFrames, 10.9, 11.1);
+
+        string xmlPath = Path.GetTempFileName();
+        MusicXmlWriter.Write(a.Sheet, xmlPath);
+        var doc = new XmlDocument { XmlResolver = null };
+        doc.Load(XmlReader.Create(xmlPath, new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore }));
+        int open = 0, brackets = 0;
+        var measures = doc.GetElementsByTagName("measure").Cast<XmlElement>().ToList();
+        foreach (var measure in measures)
+        {
+            foreach (XmlElement note in measure.GetElementsByTagName("note"))
+            {
+                if (note["grace"] != null) continue;
+                // The written value, shrunk to 2/3 under a triplet, is the duration.
+                if (note["type"] is { } type)
+                {
+                    double q = type.InnerText switch { "whole" => 4, "half" => 2, "quarter" => 1, "eighth" => 0.5, "16th" => 0.25, "32nd" => 0.125, _ => 0.0625 };
+                    if (note["dot"] != null) q *= 1.5;
+                    if (note["time-modification"] != null) q *= 2.0 / 3;
+                    Assert.Equal(q * g.UnitsPerQuarter, int.Parse(note["duration"]!.InnerText), 6);
+                }
+                foreach (XmlElement t in note.GetElementsByTagName("tuplet"))
+                {
+                    if (t.GetAttribute("type") == "start") { Assert.Equal(0, open); open++; brackets++; }
+                    else { Assert.Equal(1, open); open--; }
+                }
+            }
+        }
+        Assert.Equal(0, open);
+        Assert.True(brackets > 100, $"{brackets} triplet brackets");
+        File.Delete(xmlPath);
+
+        // Turned off, every beat is straight.
+        var off = SongExporter.Requantize(NsfFile.Load(path), a, new ExportSettings { Sheet = new Quantizer.Options { Triplets = false } });
+        Assert.False(off.Sheet.Grid.HasTriplets);
     }
 
     private static string FindTestFiles()

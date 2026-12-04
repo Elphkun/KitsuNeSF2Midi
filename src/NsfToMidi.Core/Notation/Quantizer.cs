@@ -91,7 +91,12 @@ public static class Quantizer
         public ArpeggioStyle Arpeggios { get; init; } = ArpeggioStyle.Chord;
         /// <summary>Write fast two-note warbles as one note with a trill mark, instead of every note.</summary>
         public bool Trills { get; init; } = true;
+        /// <summary>Write triplets in beats whose notes fall on triplet positions.</summary>
+        public bool Triplets { get; init; } = true;
     }
+
+    /// <summary>How much better half the step (with triplets) must fit to replace the detected step.</summary>
+    public const double HalfStepGain = 0.05;
 
     public static QSong Quantize(SongNotes song, string title, string composer = "", Options? options = null)
     {
@@ -100,8 +105,26 @@ public static class Quantizer
         var trills = new Dictionary<ExtractedNote, int>();
         var tonal = song.Tonal.Select(ch => options.Trills ? ch with { Notes = CollapseTrills(ch.Notes, trills) } : ch).ToList();
 
-        var grid = BeatGrid.Detect(CollectOnsets(tonal, song.Drums), song.FrameRate,
+        var onsets = CollectOnsets(tonal, song.Drums);
+        var grid = BeatGrid.Detect(onsets, song.FrameRate,
             options.UnitFrames, options.UnitsPerQuarter, null, options.BarPhase);
+        grid = grid.SnapTempoChangesToBars();
+        // Triplets are per quarter-note beat, so a forced meter must be whole quarters.
+        bool quarterMeter = options.BeatsPerBar == null || options.BeatsPerBar.Value * 4 % options.BeatType == 0;
+        if (options.Triplets && quarterMeter)
+        {
+            var withTriplets = grid.WithTriplets(onsets);
+            // A step that's really two (straight sixteenths plus triplets between them) can look
+            // like one coarse step with notes off it. If half the step with triplets fits
+            // clearly better, use that.
+            if (options.UnitFrames == null && options.UnitsPerQuarter == null && !grid.HasTempoChanges && grid.Fit < 0.9
+                && grid.UnitFrames / 2 >= 2.5)
+            {
+                var half = BeatGrid.Detect(onsets, song.FrameRate, grid.UnitFrames / 2, null, null, options.BarPhase).WithTriplets(onsets);
+                if (half.HasTriplets && half.Fit >= withTriplets.Fit + HalfStepGain) withTriplets = half.WithAlternatives(grid.Alternatives);
+            }
+            grid = withTriplets;
+        }
 
         int offGrid = 0;
         var parts = new List<QPart>();
@@ -122,14 +145,15 @@ public static class Quantizer
 
         // Sense the meter from how the music repeats, then place bar lines for it.
         MeterFinder.Result? meter = null;
+        int? barPhase = options.BarPhase * grid.StraightStep;   // given in grid steps
         var weights = parts.SelectMany(p => p.Notes.Select(n =>
             (n.Start, Math.Min(n.Length, grid.UnitsPerQuarter * 2) * (0.5 + n.Volume / 15.0) * (p.Name == "Triangle" ? 1.5 : 1)))).ToList();
         if (options.BeatsPerBar == null)
         {
             meter = MeterFinder.Find(parts, grid.UnitsPerQuarter);
-            grid = grid.WithMeter(meter.BeatsPerBar, weights, options.BarPhase);
+            grid = grid.WithMeter(meter.BeatsPerBar, weights, barPhase);
         }
-        else grid = grid.WithMeter(options.BeatsPerBar.Value, weights, options.BarPhase, options.BeatType);
+        else grid = grid.WithMeter(options.BeatsPerBar.Value, weights, barPhase, options.BeatType);
 
         var q = new QSong { Title = title, Composer = composer, Grid = grid, MeterScores = meter?.Scores };
         q.Parts.AddRange(parts);
@@ -199,9 +223,8 @@ public static class Quantizer
         var groups = new SortedDictionary<int, List<ExtractedNote>>();
         foreach (var n in notes)
         {
-            double u = grid.ToUnits(n.Start);
-            int k = (int)Math.Round(u);
-            if (Math.Abs(u - k) > 0.25) offGrid++;
+            int k = grid.Quantize(n.Start);
+            if (!grid.IsOnGrid(n.Start)) offGrid++;
             if (!groups.TryGetValue(k, out var g)) groups[k] = g = new List<ExtractedNote>();
             g.Add(n);
         }
@@ -210,13 +233,14 @@ public static class Quantizer
         foreach (var (start, g) in groups)
         {
             var main = g[^1];
-            double unitLen = grid.UnitSeconds;
+            double unitLen = grid.StepSecondsAt(start);
+            int minLen = grid.StepAt(start);
             int key = main.Key;
             var shape = trills.ContainsKey(main) ? PitchShape.None : ShapeOf(main, out key);
             var q = new QNote
             {
                 Start = start,
-                Length = Math.Max(1, (int)Math.Round(grid.ToUnits(main.End)) - start),
+                Length = Math.Max(minLen, grid.Quantize(main.End) - start),
                 Keys = new List<int>(),
                 Volume = g.Max(n => n.PeakVolume),
                 Shape = shape,
@@ -233,13 +257,13 @@ public static class Quantizer
             else if (arpeggios == ArpeggioStyle.LastNote)
             {
                 q.Keys.Add(key);
-                q.Length = Math.Max(1, (int)Math.Round(grid.ToUnits(g.Max(n => n.End))) - start);
+                q.Length = Math.Max(minLen, grid.Quantize(g.Max(n => n.End)) - start);
             }
             else
             {
                 // Several short notes inside one unit: a fast arpeggio. Write the chord.
                 q.Keys.AddRange(g.Select(n => n.Key).Distinct().OrderBy(k => k));
-                q.Length = Math.Max(1, (int)Math.Round(grid.ToUnits(g.Max(n => n.End))) - start);
+                q.Length = Math.Max(minLen, grid.Quantize(g.Max(n => n.End)) - start);
             }
             result.Add(q);
         }
@@ -261,7 +285,7 @@ public static class Quantizer
         // One voice per channel: a note ends where the next one starts.
         for (int i = 0; i + 1 < merged.Count; i++)
             if (merged[i].End > merged[i + 1].Start)
-                merged[i].Length = Math.Max(1, merged[i + 1].Start - merged[i].Start);
+                merged[i].Length = merged[i + 1].Start - merged[i].Start;
         return merged;
     }
 
@@ -301,7 +325,7 @@ public static class Quantizer
                 if (!existing.Keys.Contains(h.Key)) existing.Keys.Add(h.Key);
                 continue;
             }
-            byUnit[k] = new QNote { Start = k, Length = 1, Keys = new List<int> { h.Key }, Volume = h.Velocity };
+            byUnit[k] = new QNote { Start = k, Length = grid.StepAt(k), Keys = new List<int> { h.Key }, Volume = h.Velocity };
         }
 
         // Drum notes last until the next hit, at most a quarter note.
@@ -309,7 +333,8 @@ public static class Quantizer
         for (int i = 0; i < list.Count; i++)
         {
             int next = i + 1 < list.Count ? list[i + 1].Start : int.MaxValue;
-            list[i].Length = Math.Max(1, Math.Min(next - list[i].Start, grid.UnitsPerQuarter));
+            int start = list[i].Start;
+            list[i].Length = Math.Max(1, Math.Min(next, grid.Snap(start + grid.UnitsPerQuarter)) - start);
             list[i].Keys.Sort();
         }
         return list;

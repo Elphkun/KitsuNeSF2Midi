@@ -138,7 +138,12 @@ back into one bending note.
 1. **Beat grid.** NES drivers move in rows of N frames (N can be fractional, e.g. 6.5,
    when a driver uses a tempo accumulator). The converter finds the step that the most
    note starts land on, picks the note value that gives a tempo between 60 and 200 BPM,
-   and places bar lines where the strongest notes fall.
+   and places bar lines where the strongest notes fall. A song that speeds up or slows
+   down gets a tempo map (a new metronome mark at the bar where each change happens).
+   **Triplets:** each beat is straight or triplet, whichever its notes sit on. Triplet
+   beats get 3-brackets in the score and exact two-thirds timing in the quantized MIDI;
+   a staff playing plain eighths under another staff's triplets keeps its eighths.
+   `--no-triplets` (or the GUI checkbox) keeps every beat straight.
 2. **Quantize.** Note starts and lengths snap to the grid; each channel is one voice.
 3. **Simplify.** Vibrato and envelopes are dropped. Sweeps become falloff/doit marks
    (written at the pitch they start from), slides into a note become scoop/plop. Short
@@ -171,9 +176,10 @@ or the driver's timing wobbles), or the bars are shifted, override the guesses:
 - `--detail readable|balanced|detailed` sets how many marks the score gets.
 - `--arpeggios chord|last` writes fast arpeggios as chords, or just the note they land on.
 - `--staff single` keeps every part on one staff (by default very wide parts get two).
+- `--no-triplets` writes every beat on the straight grid.
 
-Things that still need a human: tempo changes mid-song, triplets, and anything Maniac
-Mansion does.
+Things that still need a human: swing (Maniac Mansion song 4 is written as triplets, which
+is exact but busy), small tempo drifts that aren't real tempo changes, and mid-song meter changes.
 
 ## Test files
 

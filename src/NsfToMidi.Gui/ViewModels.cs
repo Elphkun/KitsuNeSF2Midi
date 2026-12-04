@@ -73,7 +73,7 @@ public sealed class MainViewModel : Observable
     private decimal _midiLoops = 2;
 
     private int _detail = 1;
-    private bool _grace = true, _articulations = true, _arpeggioLast, _autoGrand = true, _trills = true;
+    private bool _grace = true, _articulations = true, _arpeggioLast, _autoGrand = true, _trills = true, _triplets = true;
     private double _dynamics = 9;
     private bool _applyingPreset;
 
@@ -158,6 +158,7 @@ public sealed class MainViewModel : Observable
     public bool ArpeggioLastNote { get => _arpeggioLast; set => SetDetail(ref _arpeggioLast, value); }
     public bool TrillMarks { get => _trills; set => SetDetail(ref _trills, value); }
     public bool AutoGrandStaff { get => _autoGrand; set { if (Set(ref _autoGrand, value)) Schedule(); } }
+    public bool Triplets { get => _triplets; set { if (Set(ref _triplets, value)) Schedule(); } }
 
     private void SetDetail<T>(ref T field, T value, [CallerMemberName] string? name = null)
     {
@@ -302,6 +303,7 @@ public sealed class MainViewModel : Observable
                 BarPhase = AutoBarOffset ? null : (int)BarOffset,
                 Arpeggios = ArpeggioLastNote ? ArpeggioStyle.LastNote : ArpeggioStyle.Chord,
                 Trills = TrillMarks,
+                Triplets = Triplets,
             },
             Notation = new NotationOptions
             {
@@ -350,21 +352,29 @@ public sealed class MainViewModel : Observable
             Analysis = a;
             var q = a.Sheet;
             _showingDetected = true;
-            if (AutoGrid) GridFrames = Math.Round((decimal)q.Grid.UnitFrames, 3);
-            if (AutoBarOffset) BarOffset = ((q.Grid.BarPhase % q.Grid.UnitsPerBar) + q.Grid.UnitsPerBar) % q.Grid.UnitsPerBar;
+            if (AutoGrid) GridFrames = Math.Round((decimal)q.Grid.StepFrames, 3);
+            // In grid steps (a grid with triplets counts finer units inside).
+            int stepsPerBar = q.Grid.UnitsPerBar / q.Grid.StraightStep;
+            if (AutoBarOffset) BarOffset = ((q.Grid.BarPhase / q.Grid.StraightStep % stepsPerBar) + stepsPerBar) % stepsPerBar;
             _showingDetected = false;
             if (AutoGrid)
             {
                 // Suggestions only make sense against a detected step; keep them while the user tries one.
                 Suggestions.Clear();
                 foreach (var (frames, fit) in q.Grid.Alternatives.Take(4))
-                    if (Math.Abs(frames - q.Grid.UnitFrames) > 0.01)
+                    if (Math.Abs(frames - q.Grid.StepFrames) > 0.01)
                         Suggestions.Add(new StepSuggestion(frames, fit, this));
                 OnPropertyChanged(nameof(HasSuggestions));
             }
-            Detected = $"{q.Grid.BeatBpm:F1} BPM{(q.Grid.IsCompound ? " (dotted quarter)" : "")}   ·   {q.Grid.Meter}   ·   key {SongExporter.KeyName(q.KeyFifths, q.KeyIsMinor)}   ·   " +
-                       $"grid step {q.Grid.UnitFrames:F2} frames (1/{q.Grid.UnitsPerQuarter * 4} note)   ·   fit {q.Grid.Fit:P0}" +
+            var tempo = SongExporter.TempoChanges(q);
+            string bpm = tempo == null
+                ? $"{q.Grid.BeatBpm:F1} BPM"
+                : $"{q.Grid.Sections.Select(x => q.Grid.BeatBpmAt(x.FromUnit)).Min():F0}-{q.Grid.Sections.Select(x => q.Grid.BeatBpmAt(x.FromUnit)).Max():F0} BPM";
+            Detected = $"{bpm}{(q.Grid.IsCompound ? " (dotted quarter)" : "")}   ·   {q.Grid.Meter}   ·   key {SongExporter.KeyName(q.KeyFifths, q.KeyIsMinor)}   ·   " +
+                       $"grid step {q.Grid.StepFrames:F2} frames{(tempo != null ? " at the start" : "")} (1/{q.Grid.StraightUnitsPerQuarter * 4} note)" +
+                       (q.Grid.HasTriplets ? $"   ·   triplets in {q.Grid.TripletBeats.Count} beats" : "") + $"   ·   fit {q.Grid.Fit:P0}" +
                        (q.Grid.Fit < 0.85 ? "   ·   poor fit: try another grid step (right-hand panel)" : "") +
+                       (tempo != null ? $"\nTempo changes {q.Grid.Sections.Count - 1} times: {tempo}" : "") +
                        (settings.DetectLoop ? "\n" + LoopText(a) : "");
             Status = $"Song {song + 1} ready.";
         }));

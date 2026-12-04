@@ -111,6 +111,8 @@
           <NumericUpDown Grid.Row="4" Grid.Column="1" Value="{Binding BarOffset}" Minimum="0" Maximum="63" Increment="1" FormatString="0"
                          Margin="0,6,0,0" />
         </Grid>
+        <CheckBox Content="Triplets where the notes call for them" IsChecked="{Binding Triplets}" Margin="0,6,0,0"
+                  ToolTip.Tip="Beats whose notes fall in threes are written as triplets. Off: every beat uses the straight step." />
         <TextBlock Text="Other steps to try (fit):" Classes="hint" Margin="0,8,0,4" IsVisible="{Binding HasSuggestions}" />
         <ItemsControl ItemsSource="{Binding Suggestions}">
           <ItemsControl.ItemsPanel>

@@ -14,6 +14,7 @@ using NsfToMidi.Core.Nsf;
 //                                          detailed also writes trills out note by note).
 //     --keep-tonal-drums                   leave kicks/toms played on the triangle or pulses as notes
 //                                          (by default they move to a "Kicks & toms" drum part).
+//     --no-triplets                        keep every beat on the straight grid (no triplets).
 //     --arpeggios chord|last               fast arpeggios as chords, or just the note they land on.
 //     --staff auto|single                  single = never split a part onto two staves.
 //     By default convert finds where the song loops: the MIDI is the intro plus the loop twice
@@ -39,6 +40,7 @@ bool pal = false, all = false, bend = true, expression = true, sheet = false, to
 double? gridFrames = null;
 int? unitsPerBeat = null, beatsPerBar = null, barOffset = null;
 int loops = 2;
+bool triplets = true;
 int beatType = 4;
 string? outPath = null;
 string detail = "balanced", arpeggios = "chord", staffArg = "auto";
@@ -53,6 +55,7 @@ for (int i = 2; i < args.Length; i++)
         case "--loops": loops = Math.Clamp(int.Parse(args[++i], CultureInfo.InvariantCulture), 1, 16); break;
         case "--no-bend": bend = false; break;
         case "--no-expression": expression = false; break;
+        case "--no-triplets": triplets = false; break;
         case "--keep-tonal-drums": tonalDrums = false; break;
         case "--sheet": sheet = true; break;
         case "--grid": gridFrames = double.Parse(args[++i], CultureInfo.InvariantCulture); break;
@@ -110,6 +113,7 @@ switch (command)
                 UnitFrames = gridFrames, UnitsPerQuarter = unitsPerBeat, BeatsPerBar = beatsPerBar, BeatType = beatType, BarPhase = barOffset,
                 Arpeggios = arpeggios == "last" ? ArpeggioStyle.LastNote : ArpeggioStyle.Chord,
                 Trills = detail != "detailed",
+                Triplets = triplets,
             },
             Notation = detail switch
             {
@@ -145,6 +149,8 @@ switch (command)
                 var q = a.Sheet;
                 string keyName = SongExporter.KeyName(q.KeyFifths, q.KeyIsMinor);
                 Console.WriteLine($"  Sheet: {q.Grid}, key {keyName}, {q.OffGridNotes} notes off the grid -> {stem}.musicxml");
+                if (SongExporter.TempoChanges(q) is { } tempo)
+                    Console.WriteLine($"  Tempo: changes {q.Grid.Sections.Count - 1} times: {tempo}");
                 if (q.MeterScores != null)
                     Console.WriteLine($"  Meter: {q.Grid.Meter} sensed (repetition by bar length: {string.Join(", ", q.MeterScores.OrderBy(k => k.Key).Select(k => $"{k.Key}={k.Value:F2}"))})");
                 if (q.RepeatStartUnit != null)
@@ -152,7 +158,9 @@ switch (command)
                                       (RepeatMarks.ShortLastBar(q) is { } sb ? $" (the loop isn't whole bars: the last bar is {sb.Beats}/{sb.BeatType})" : ""));
                 else if (q.EndText != null) Console.WriteLine($"  Repeat: the loop is shorter than a bar; the score ends with \"{q.EndText}\"");
                 if (q.Grid.Fit < 0.85)
-                    Console.WriteLine("  Warning: the grid fits poorly. The tempo may change mid-song; try --grid to force a step.");
+                    Console.WriteLine(q.Grid.HasTempoChanges
+                        ? "  Warning: the grid fits poorly even with the tempo changes; try --grid to force a step."
+                        : "  Warning: the grid fits poorly. The tempo may change mid-song; try --grid to force a step.");
             }
         }
         return 0;

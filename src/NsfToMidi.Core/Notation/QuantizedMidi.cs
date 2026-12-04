@@ -15,7 +15,10 @@ public static class QuantizedMidi
 
         var tracks = new List<MidiTrack>();
         var conductor = new MidiTrack(song.Title);
-        conductor.Events.Add(MidiEvent.Tempo(0, (int)Math.Round(60_000_000 / g.Bpm)));
+        conductor.Events.Add(MidiEvent.Tempo(0, (int)Math.Round(60_000_000 / g.BpmAt(barZero))));
+        foreach (var sec in g.Sections.Skip(1))
+            if (sec.FromUnit > barZero)
+                conductor.Events.Add(MidiEvent.Tempo(Tick(sec.FromUnit), (int)Math.Round(60_000_000 / g.BpmAt(sec.FromUnit))));
         conductor.Events.Add(MidiEvent.TimeSignature(0, g.BeatsPerBar, g.BeatType == 8 ? 3 : 2, g.IsCompound ? 36 : 24));
         int sf = song.KeyFifths;
         conductor.Events.Add(MidiEvent.Meta(0, 0x59, new[] { (byte)(sbyte)sf, (byte)(song.KeyIsMinor ? 1 : 0) }));

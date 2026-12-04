@@ -16,7 +16,8 @@ public static class RepeatMarks
         if (loop.Kind == LoopKind.Ends)
         {
             int lastEnd = q.Parts.SelectMany(p => p.Notes).Select(n => n.End).DefaultIfEmpty(0).Max();
-            q.EndUnit = Math.Min(lastEnd, g.Quantize(loop.EndSeconds) + 1);
+            int endU = g.Quantize(loop.EndSeconds);
+            q.EndUnit = Math.Min(lastEnd, endU + g.StepAt(endU));
             q.FinalBarline = true;
             Cut(q, q.EndUnit.Value);
             return;
@@ -32,7 +33,7 @@ public static class RepeatMarks
         int bar = g.BarStartAtOrBefore(startU);
         int s = bar == startU ? startU : bar + upb;
         int barsInLoop = (int)Math.Round(loopUnits / (double)upb);
-        if (barsInLoop >= 1 && Math.Abs(barsInLoop * upb - loopUnits) <= 1)
+        if (barsInLoop >= 1 && Math.Abs(barsInLoop * upb - loopUnits) <= g.StraightStep)
         {
             q.RepeatStartUnit = s;
             q.RepeatEndUnit = s + barsInLoop * upb;

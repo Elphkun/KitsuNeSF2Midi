@@ -39,7 +39,7 @@ public sealed class PianoRoll : Control
     // What the MIDI covers, and the score if it runs a little past that.
     private double Duration => Analysis is not { } a ? 10
         : Math.Min(a.Log.Frames / a.Log.FrameRate, Math.Max(a.MidiEnd,
-            a.Sheet.EndUnit is int eu ? a.Sheet.Grid.OriginSeconds + eu * a.Sheet.Grid.UnitSeconds : 0));
+            a.Sheet.EndUnit is int eu ? a.Sheet.Grid.SecondsAt(eu) : 0));
     private static double RollHeight => (HighKey - LowKey + 1) * KeyHeight;
 
     protected override Size MeasureOverride(Size availableSize) =>
@@ -60,7 +60,7 @@ public sealed class PianoRoll : Control
         var text = new SolidColorBrush(Color.FromArgb(160, 128, 128, 128));
 
         // The loop as the score writes it (between repeat signs), and where the score stops.
-        double UnitX(int u) => X(grid.OriginSeconds + u * grid.UnitSeconds);
+        double UnitX(int u) => X(grid.SecondsAt(u));
         var q = a.Sheet;
         if (q.RepeatStartUnit is int rs && q.RepeatEndUnit is int re)
         {
@@ -93,7 +93,7 @@ public sealed class PianoRoll : Control
         int lastUnit = (int)Math.Ceiling(grid.ToUnits(Duration));
         for (int u = grid.BarStartAtOrBefore(0); u <= lastUnit; u += upq)
         {
-            double x = X(grid.OriginSeconds + u * grid.UnitSeconds);
+            double x = X(grid.SecondsAt(u));
             if (x < Pad) continue;
             bool isBar = ((u - grid.BarPhase) % upb + upb) % upb == 0;
             ctx.DrawLine(isBar ? barPen : beatPen, new Point(x, Pad), new Point(x, rollBottom + DrumStrip));
@@ -121,8 +121,8 @@ public sealed class PianoRoll : Control
             var brush = new SolidColorBrush(((ISolidColorBrush)fill).Color, 0.75);
             foreach (var n in p.Notes)
             {
-                double x0 = X(grid.OriginSeconds + n.Start * grid.UnitSeconds);
-                double w = Math.Max(1, n.Length * grid.UnitSeconds * pps - 1);
+                double x0 = X(grid.SecondsAt(n.Start));
+                double w = Math.Max(1, (grid.SecondsAt(n.End) - grid.SecondsAt(n.Start)) * pps - 1);
                 foreach (int k in n.Keys)
                     ctx.FillRectangle(brush, new Rect(x0, Y(k + 0.5) + 0.5, w, KeyHeight - 1));
             }

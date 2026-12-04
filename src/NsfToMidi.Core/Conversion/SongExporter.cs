@@ -50,6 +50,17 @@ public static class SongExporter
         return (int)Math.Ceiling(seconds * rate);
     }
 
+    /// <summary>"120 → 131 (bar 10) → 143 (bar 21)", or null when the tempo never changes.</summary>
+    public static string? TempoChanges(QSong q)
+    {
+        var g = q.Grid;
+        if (!g.HasTempoChanges) return null;
+        var parts = new List<string> { $"{g.BeatBpmAt(g.Sections[0].FromUnit):F0}" };
+        foreach (var s in g.Sections.Skip(1))
+            parts.Add($"{g.BeatBpmAt(s.FromUnit):F0} (bar {q.BarNumber(s.FromUnit)})");
+        return string.Join(" → ", parts);
+    }
+
     public static string SongTitle(NsfFile nsf, int song) => $"{nsf.Title} - song {song + 1}";
 
     /// <summary>Play song (0-based) and work out its notes and score.</summary>
