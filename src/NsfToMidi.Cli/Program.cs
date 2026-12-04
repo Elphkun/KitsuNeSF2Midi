@@ -20,9 +20,19 @@ using NsfToMidi.Core.Nsf;
 //     --no-slips                           keep one fixed grid step, even if the driver now and then holds a step a frame longer.
 //     --arpeggios chord|last               fast arpeggios as chords, or just the note they land on.
 //     --staff auto|single                  single = never split a part onto two staves.
+//     --parts "Pulse 1,Triangle"           export only these channels (MIDI and score); --exclude leaves channels out.
+//     --part-staff "Pulse 2=grand"         staff for one part: auto, treble, treble8va, bass, bass8vb, grand (repeatable).
+//     --split-at C4                        lowest note on the treble staff of a grand staff (default C4).
+//     --strict-split                       on a grand staff, don't keep runs near the split on one staff.
+//     --part-files                         also write each part as its own "<name> - <part>.musicxml".
+//     --min-seconds N                      skip songs shorter than N seconds before they repeat or stop
+//                                          (sound effects; a looping alarm counts as short). Default: keep all.
 //     By default convert finds where the song loops: the MIDI is the intro plus the loop twice
 //     (--loops N to change), the score is one pass with repeat signs. --seconds S turns this off
 //     and plays a fixed length instead.
+//   nsf2midi scan  <file.nsf|folder> [--song N] [--min-seconds N] [--verbose]
+//     Lists the songs whose triangle or pulses still sound like drums after the tonal-drum rules
+//     (kicks, toms, snare clicks left as notes). Writes no files. --verbose lists every song.
 //   nsf2midi info  <file.nsf>
 //   nsf2midi log   <file.nsf> [--song N] [--seconds S]      raw register writes
 //   nsf2midi notes <file.nsf> [--song N] [--seconds S]      per-frame decoded pitches
@@ -31,7 +41,7 @@ using NsfToMidi.Core.Nsf;
 
 if (args.Length < 2)
 {
-    Console.Error.WriteLine("Usage: nsf2midi <convert|info|log|notes|wav> <file.nsf> [--song N | --all] [--seconds S] [--pal] [--out path] [--no-bend] [--no-expression]");
+    Console.Error.WriteLine("Usage: nsf2midi <convert|scan|info|log|notes|wav> <file.nsf> [--song N | --all] [--seconds S] [--pal] [--out path] [--no-bend] [--no-expression]");
     return 1;
 }
 
@@ -47,6 +57,14 @@ bool triplets = true, swing = true, slips = true;
 int beatType = 4;
 string? outPath = null;
 string detail = "balanced", arpeggios = "chord", staffArg = "auto";
+double minSeconds = 0;
+bool verbose = false;
+var onlyParts = new List<string>();
+var midiExclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+var userExclude = new List<string>();
+var partStaves = new Dictionary<string, StaffMode>(StringComparer.OrdinalIgnoreCase);
+int splitAt = 60;
+bool strictSplit = false, partFiles = false;
 
 for (int i = 2; i < args.Length; i++)
 {
@@ -78,11 +96,31 @@ for (int i = 2; i < args.Length; i++)
         case "--detail": detail = args[++i].ToLowerInvariant(); break;
         case "--arpeggios": arpeggios = args[++i].ToLowerInvariant(); break;
         case "--staff": staffArg = args[++i].ToLowerInvariant(); break;
+        case "--parts": onlyParts.AddRange(NameList(args[++i])); break;
+        case "--exclude": userExclude.AddRange(NameList(args[++i])); break;
+        case "--part-staff":
+        {
+            var kv = args[++i].Split('=', 2);
+            if (kv.Length != 2 || SongExporter.ParseStaff(kv[1]) is not { } mode)
+            { Console.Error.WriteLine("--part-staff: use \"Name=mode\", mode one of auto, treble, treble8va, bass, bass8vb, grand"); return 1; }
+            partStaves[kv[0].Trim()] = mode;
+            break;
+        }
+        case "--split-at":
+            if (SongExporter.ParseKey(args[++i]) is not { } splitKey) { Console.Error.WriteLine("--split-at: use a note like C4 or Bb3, or a MIDI key"); return 1; }
+            splitAt = splitKey;
+            break;
+        case "--strict-split": strictSplit = true; break;
+        case "--part-files": partFiles = true; break;
+        case "--min-seconds": minSeconds = double.Parse(args[++i], CultureInfo.InvariantCulture); break;
+        case "--verbose": verbose = true; break;
         case "--pal": pal = true; break;
         case "--out": outPath = args[++i]; break;
         default: Console.Error.WriteLine($"Unknown option {args[i]}"); return 1;
     }
 }
+
+if (command == "scan") return Scan();
 
 NsfFile nsf;
 try { nsf = NsfFile.Load(path); }
@@ -112,7 +150,7 @@ switch (command)
             DetectLoop = secondsArg == null,
             MidiLoops = loops,
             Pal = pal,
-            Midi = new ConversionOptions { PitchBend = bend, Expression = expression, TonalDrums = tonalDrums },
+            Midi = new ConversionOptions { PitchBend = bend, Expression = expression, TonalDrums = tonalDrums, ExcludeChannels = midiExclude },
             Sheet = new Quantizer.Options
             {
                 UnitFrames = gridFrames, UnitsPerQuarter = unitsPerBeat, BeatsPerBar = beatsPerBar, BeatType = beatType, BarPhase = barOffset,
@@ -130,8 +168,13 @@ switch (command)
             },
             WriteMusicXml = sheet,
             WriteQuantizedMidi = sheet,
+            MinSeconds = minSeconds,
+            WritePartFiles = sheet && partFiles,
         };
         settings.Notation.AutoGrandStaff = staffArg != "single";
+        settings.Notation.GrandStaffSplit = splitAt;
+        if (strictSplit) settings.Notation.GrandStaffBand = 0;
+        foreach (var (name, mode) in partStaves) settings.Staves[name] = mode;
         string baseName = Path.GetFileNameWithoutExtension(path);
         var songs = all ? Enumerable.Range(0, nsf.TotalSongs) : new[] { song };
 
@@ -145,6 +188,28 @@ switch (command)
             string stem = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(target))!, Path.GetFileNameWithoutExtension(target));
 
             var a = SongExporter.Analyze(nsf, s, settings);
+            if (SongExporter.IsShort(a.Loop, settings.MinSeconds))
+            {
+                Console.WriteLine($"Song {s + 1}: skipped, {SongExporter.UniqueSeconds(a.Loop):F1} s before it {(a.Loop.Kind == LoopKind.Ends ? "stops" : "repeats")}");
+                continue;
+            }
+            if (onlyParts.Count > 0 || userExclude.Count > 0 || partStaves.Count > 0)
+            {
+                var names = SongExporter.ChannelNames(a.AllNotes);
+                foreach (var n in onlyParts.Concat(userExclude).Concat(partStaves.Keys).Distinct(StringComparer.OrdinalIgnoreCase))
+                    if (!names.Contains(n, StringComparer.OrdinalIgnoreCase))
+                        Console.Error.WriteLine($"Song {s + 1}: no channel \"{n}\" (it has {string.Join(", ", names)})");
+                midiExclude.Clear();
+                settings.SheetExclude.Clear();
+                var everyChannel = a.AllNotes.Tonal.Select(t => t.Name).Concat(a.AllNotes.Drums.Select(d => d.Name));
+                foreach (var n in everyChannel.Where(n => userExclude.Contains(n, StringComparer.OrdinalIgnoreCase) ||
+                                                   onlyParts.Count > 0 && !onlyParts.Contains(n, StringComparer.OrdinalIgnoreCase)))
+                {
+                    midiExclude.Add(n);
+                    settings.SheetExclude.Add(n);
+                }
+                a = SongExporter.Requantize(nsf, a, settings);
+            }
             SongExporter.Export(nsf, a, stem, settings);
             var results = new MidiConverter(settings.Midi).BuildTracks(a.Notes, "").Results;
             Console.WriteLine($"Song {s + 1}: {string.Join(", ", results.Select(r => $"{r.Name} {r.NoteCount}"))} -> {stem}.mid");
@@ -236,6 +301,54 @@ switch (command)
         return 1;
 }
 
+// nsf2midi scan: report the songs where drums are still played as triangle or pulse notes.
+int Scan()
+{
+    string[] files;
+    if (Directory.Exists(path)) files = Directory.GetFiles(path, "*.nsf").OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToArray();
+    else if (File.Exists(path)) files = new[] { path };
+    else { Console.Error.WriteLine($"Can't find {path}"); return 1; }
+    if (files.Length == 0) { Console.Error.WriteLine($"No .nsf files in {path}"); return 1; }
+
+    int scanned = 0, flagged = 0, skipped = 0;
+    foreach (var file in files)
+    {
+        NsfFile f;
+        try { f = NsfFile.Load(file); }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"Can't read {file}: {e.Message}");
+            continue;
+        }
+        bool header = false;
+        var songs = songArg is int one ? new[] { one - 1 } : Enumerable.Range(0, f.TotalSongs);
+        foreach (int s in songs)
+        {
+            if (s < 0 || s >= f.TotalSongs) continue;
+            var (channels, loop) = DrumScan.Scan(f, s, pal);
+            if (SongExporter.IsShort(loop, minSeconds)) { skipped++; continue; }
+            scanned++;
+            var hits = channels.Where(c => c.Flagged).ToList();
+            if (hits.Count > 0) flagged++;
+            if (hits.Count == 0 && !verbose) continue;
+            if (!header) { Console.WriteLine(Path.GetFileName(file)); header = true; }
+            var shown = verbose ? channels.Where(c => c.Count > 0).ToList() : hits;
+            if (shown.Count == 0) { Console.WriteLine($"  Song {s + 1}: clean"); continue; }
+            foreach (var c in shown)
+            {
+                string what = string.Join(", ", new[] { (c.Dives, "dive"), (c.Clicks, "click") }
+                    .Where(x => x.Item1 > 0).Select(x => $"{x.Item1} {x.Item2}{(x.Item1 == 1 ? "" : "s")}"));
+                string at = string.Join(", ", c.Times.Take(4).Select(Clock)) + (c.Times.Count > 4 ? ", ..." : "");
+                Console.WriteLine($"  Song {s + 1}: {c.Channel} {what} left as notes (of {c.Notes}){(c.Flagged ? "" : ", not flagged")}; at {at}");
+            }
+        }
+    }
+    Console.WriteLine($"{scanned} songs scanned, {flagged} flagged" + (skipped > 0 ? $", {skipped} skipped as short" : "") + ".");
+    return 0;
+}
+
+static string Clock(double t) { int d = (int)Math.Round(t * 10); return $"{d / 600}:{d % 600 / 10:00}.{d % 10}"; }
+
 static string Pulse(ChannelState c, double clock) =>
     c.Audible ? $"{ApuFrameDecoder.NoteName(ApuFrameDecoder.MidiNote(ApuFrameDecoder.PulseFrequency(c.Period, clock)))} v{c.Volume}" : "-";
 
@@ -243,3 +356,5 @@ static string Tri(ChannelState c, double clock) =>
     c.Audible ? ApuFrameDecoder.NoteName(ApuFrameDecoder.MidiNote(ApuFrameDecoder.TriangleFrequency(c.Period, clock))) : "-";
 
 static string Noise(ChannelState c) => c.Audible ? $"n{c.Period:X} v{c.Volume}" : "-";
+
+static IEnumerable<string> NameList(string text) => text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

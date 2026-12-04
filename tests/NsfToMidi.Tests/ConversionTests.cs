@@ -92,6 +92,72 @@ public class ConversionTests
     }
 
     [Fact]
+    public void DrumScanFlagsOnlyDrumsLeftAsNotes()
+    {
+        // Strider song 14 keeps a few triangle tom dives as notes; Fester's Quest song 6 is clean
+        // after the split; Metroid song 12's two-frame triangle notes are an arpeggio, not snares.
+        string strider = TestFiles.Find("Strider.nsf");
+        string fester = TestFiles.Find("Addams_Family_-_Festers_Quest.nsf");
+        string metroid = TestFiles.Find("Metroid_FDS.nsf");
+        if (!File.Exists(strider) || !File.Exists(fester) || !File.Exists(metroid)) return;
+        var (flagged, _) = DrumScan.Scan(NsfFile.Load(strider), 13);
+        Assert.Contains(flagged, c => c.Channel == "Triangle" && c.Flagged && c.Dives > 0);
+        var (clean, _) = DrumScan.Scan(NsfFile.Load(fester), 5);
+        Assert.DoesNotContain(clean, c => c.Flagged);
+        var (arpeggio, _) = DrumScan.Scan(NsfFile.Load(metroid), 11);
+        Assert.DoesNotContain(arpeggio, c => c.Flagged);
+    }
+
+    [Fact]
+    public void PulseKicksAmongOtherBlipsMove()
+    {
+        // Lagrange Point song 3: Pulse 1 plays the kick (a dive from C4 on each noise hit) and
+        // hi-hat blips and quiet tails too, so the kicks alone weren't most of its blips.
+        string path = TestFiles.Find("Lagrange_Point_VRC7.nsf");
+        if (!File.Exists(path)) return;
+        var log = new NsfPlayer(NsfFile.Load(path)).Run(2, 60 * 30);
+        var song = new MidiConverter().ExtractNotes(log);
+        Assert.True(song.Drums.Single(d => d.Name == TonalDrums.ChannelName).Hits.Count > 40);
+    }
+
+    [Fact]
+    public void BassFallOffsStayNotes()
+    {
+        // Maniac Mansion song 9: the bass holds a note, then falls off it on a noise hit. The
+        // fall is part of the note, not a kick, however often it lands on the drums.
+        string path = TestFiles.Find("Maniac_Mansion.nsf");
+        if (!File.Exists(path)) return;
+        var log = new NsfPlayer(NsfFile.Load(path)).Run(8, 60 * 60);
+        var song = new MidiConverter().ExtractNotes(log);
+        Assert.DoesNotContain(song.Drums, d => d.Name == TonalDrums.ChannelName && d.Hits.Count > 5);
+    }
+
+    [Fact]
+    public void TriangleKickClicksMostlyOnHitsMove()
+    {
+        // Gimmick! song 19: one-frame low triangle clicks, three in four of them on a drum hit.
+        string path = TestFiles.Find("Gimmick_FME7.nsf");
+        if (!File.Exists(path)) return;
+        var log = new NsfPlayer(NsfFile.Load(path)).Run(18, 60 * 150);
+        var kept = new MidiConverter(new ConversionOptions { TonalDrums = false }).ExtractNotes(log);
+        var moved = new MidiConverter().ExtractNotes(log);
+        int lowBefore = kept.Tonal.Single(t => t.Name == "Triangle").Notes.Count(n => n.Key == 29);
+        int lowAfter = moved.Tonal.Single(t => t.Name == "Triangle").Notes.Count(n => n.Key == 29);
+        Assert.True(lowAfter < lowBefore / 2, $"{lowAfter} of {lowBefore} low clicks kept");
+    }
+
+    [Theory]
+    [InlineData(LoopKind.Loops, 2.0, 1.0, 0.0, 15, true)]     // a looping alarm: 3 s before it repeats
+    [InlineData(LoopKind.Loops, 5.0, 40.0, 0.0, 15, false)]   // a song with a 40 s loop
+    [InlineData(LoopKind.Ends, 0.0, 0.0, 4.0, 15, true)]      // a jingle that stops
+    [InlineData(LoopKind.None, 0.0, 0.0, 0.0, 15, false)]     // no loop found: keep it
+    [InlineData(LoopKind.Loops, 2.0, 1.0, 0.0, 0, false)]     // option off
+    public void ShortSongsAreJudgedBeforeTheyRepeat(LoopKind kind, double start, double length, double end, double min, bool skip)
+    {
+        Assert.Equal(skip, SongExporter.IsShort(new LoopInfo(kind, start, length, end), min));
+    }
+
+    [Fact]
     public void VibratoStaysOneNote()
     {
         var notes = new NoteExtractor().Extract(Seq((60, 10), (60.1, 10), (60.2, 10), (60.1, 10), (60, 10), (59.9, 10), (59.8, 10), (60, 10), (0, 0)), Pitch);

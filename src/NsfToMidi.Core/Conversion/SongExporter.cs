@@ -20,13 +20,21 @@ public sealed class ExportSettings
     public Quantizer.Options Sheet { get; set; } = new();
     public NotationOptions Notation { get; set; } = new();
     /// <summary>Staff layout per channel name; channels not listed use Auto.</summary>
-    public Dictionary<string, StaffMode> Staves { get; } = new();
+    public Dictionary<string, StaffMode> Staves { get; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Channels to leave out of the score and the quantized MIDI.</summary>
-    public HashSet<string> SheetExclude { get; } = new();
+    public HashSet<string> SheetExclude { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Skip songs shorter than this many seconds (0 = keep all). A song's length is how long it
+    /// plays before it repeats or stops, so a sound effect that loops (an alarm) still counts as short.
+    /// </summary>
+    public double MinSeconds { get; set; }
 
     public bool WriteMidi { get; set; } = true;
     public bool WriteMusicXml { get; set; } = true;
     public bool WriteQuantizedMidi { get; set; } = true;
+    /// <summary>Also write each part of the score as its own MusicXML file, "&lt;name&gt; - Pulse 1.musicxml".</summary>
+    public bool WritePartFiles { get; set; }
 }
 
 /// <summary>A song played and analysed: the raw notes and the score made from them.</summary>
@@ -80,6 +88,25 @@ public static class SongExporter
         _ => fallbackSeconds,
     };
 
+    /// <summary>
+    /// How long a song plays before anything repeats: the intro plus one pass of its loop, or up
+    /// to where it stops. Null when neither was found (a long song, or one that never settles).
+    /// </summary>
+    public static double? UniqueSeconds(LoopInfo loop) => loop.Kind switch
+    {
+        LoopKind.Loops => loop.StartSeconds + loop.LengthSeconds,
+        LoopKind.Ends => loop.EndSeconds,
+        _ => null,
+    };
+
+    /// <summary>Play a song just far enough to find its loop, and say how long it is (see <see cref="UniqueSeconds"/>).</summary>
+    public static double? MeasureSeconds(NsfFile nsf, int song, bool pal = false) =>
+        UniqueSeconds(LoopFinder.Find(new NsfPlayer(nsf).Run(song, FramesFor(nsf, ExportSettings.SearchSeconds, pal), pal)));
+
+    /// <summary>A song to skip under <see cref="ExportSettings.MinSeconds"/>: short before it repeats or stops.</summary>
+    public static bool IsShort(LoopInfo loop, double minSeconds) =>
+        minSeconds > 0 && UniqueSeconds(loop) is double t && t < minSeconds;
+
     /// <summary>Make the score again from already extracted notes (fast: no emulation).</summary>
     public static SongAnalysis Requantize(NsfFile nsf, SongAnalysis a, ExportSettings s)
     {
@@ -109,12 +136,57 @@ public static class SongExporter
             MusicXmlWriter.Write(a.Sheet, stem + ".musicxml", s.Notation);
             written.Add(stem + ".musicxml");
         }
+        if (s.WritePartFiles)
+            foreach (var p in a.Sheet.Parts.Where(p => p.Notes.Count > 0))
+            {
+                string file = $"{stem} - {SafeFileName(p.Name)}.musicxml";
+                MusicXmlWriter.Write(a.Sheet, file, s.Notation, only: p);
+                written.Add(file);
+            }
         if (s.WriteQuantizedMidi)
         {
             QuantizedMidi.Write(a.Sheet, stem + " (quantized).mid", s.Notation);
             written.Add(stem + " (quantized).mid");
         }
         return written;
+    }
+
+    /// <summary>The channels a song uses, by name ("Pulse 1", "Triangle", "Kicks &amp; toms"...).</summary>
+    public static List<string> ChannelNames(SongNotes notes) =>
+        notes.Tonal.Where(t => t.Notes.Count > 0).Select(t => t.Name)
+            .Concat(notes.Drums.Where(d => d.Hits.Count > 0).Select(d => d.Name)).ToList();
+
+    /// <summary>"auto", "treble", "treble8va", "bass", "bass8vb" or "grand" (case and spaces ignored).</summary>
+    public static StaffMode? ParseStaff(string text) => text.Replace(" ", "").Replace("-", "").ToLowerInvariant() switch
+    {
+        "auto" => StaffMode.Auto,
+        "treble" => StaffMode.Treble,
+        "treble8va" or "8va" => StaffMode.Treble8va,
+        "bass" => StaffMode.Bass,
+        "bass8vb" or "8vb" => StaffMode.Bass8vb,
+        "grand" or "grandstaff" or "piano" => StaffMode.Grand,
+        _ => null,
+    };
+
+    /// <summary>A note name like "C4", "Bb3" or "F#3" (C4 = middle C), or a MIDI key number.</summary>
+    public static int? ParseKey(string text)
+    {
+        text = text.Trim();
+        if (int.TryParse(text, out int key)) return key is >= 0 and <= 127 ? key : null;
+        if (text.Length < 2) return null;
+        int pc = char.ToUpperInvariant(text[0]) switch { 'C' => 0, 'D' => 2, 'E' => 4, 'F' => 5, 'G' => 7, 'A' => 9, 'B' => 11, _ => -1 };
+        if (pc < 0) return null;
+        int i = 1;
+        for (; i < text.Length && text[i] is '#' or 'b'; i++) pc += text[i] == '#' ? 1 : -1;
+        if (!int.TryParse(text[i..], out int octave)) return null;
+        key = (octave + 1) * 12 + pc;
+        return key is >= 0 and <= 127 ? key : null;
+    }
+
+    private static string SafeFileName(string name)
+    {
+        var bad = Path.GetInvalidFileNameChars().Concat(new[] { '<', '>', ':', '"', '/', '\\', '|', '?', '*' }).ToHashSet();
+        return new string(name.Select(c => bad.Contains(c) ? '-' : c).ToArray());
     }
 
     public static string KeyName(int fifths, bool minor)

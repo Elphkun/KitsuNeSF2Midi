@@ -11,6 +11,8 @@ public enum StaffMode
     Bass,
     /// <summary>Two staves like piano music: notes from middle C up on treble, the rest on bass.</summary>
     Grand,
+    /// <summary>Bass clef sounding an octave lower, for very low parts. Never picked by Auto.</summary>
+    Bass8vb,
 }
 
 /// <summary>How fast arpeggios (several short notes inside one grid step) are written.</summary>
@@ -35,6 +37,10 @@ public sealed class NotationOptions
     public bool AutoGrandStaff { get; set; } = true;
     /// <summary>Lowest MIDI key on the treble staff of a grand staff (60 = middle C).</summary>
     public int GrandStaffSplit { get; set; } = 60;
+    /// <summary>On a grand staff, notes this many semitones either side of the split stay on the
+    /// staff the line is already on, so a run around the split doesn't hop between staves.
+    /// 0 = strict split.</summary>
+    public int GrandStaffBand { get; set; } = 4;
 
     /// <summary>Few marks, simplest rhythms: for sight reading.</summary>
     public static NotationOptions Readable => new() { GraceNotes = false, Articulations = false, DynamicsWindow = 15 };

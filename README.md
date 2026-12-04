@@ -105,18 +105,29 @@ Open an NSF with **Open NSF...** or drop it on the window.
   check or clear them all). **Stop where the song loops** (on by default) finds each song's
   loop. **Times through the loop in the MIDI** is 1 to 4. When no loop is found, or loop
   finding is off, the length box sets how long to play. **PAL timing** plays every song at
-  the PAL speed.
+  the PAL speed. **Hide under N s** hides sound effects and jingles: each song's length is
+  measured in the background (shown next to it in the list) as how long it plays before it
+  repeats or stops, so a looping alarm counts as short. Hidden songs aren't exported.
 - **Save to.** The folder exports go to (the NSF's own folder until you pick another), and
   which files to write: **MIDI (as played)**, **Score (MusicXML)** and **MIDI (quantized)**.
+  **Each part as its own score** also writes one MusicXML file per part, like band parts
+  (`Mega_Man_2 - 03 - Pulse 1.musicxml`), with the same bar numbers as the full score.
   **Export checked songs** writes them; press it again to cancel.
 - **Channels.** For each channel: whether it goes into the MIDI, whether it goes into the
-  score, and its staff: Auto, Treble, Treble 8va, Bass, or Grand staff (treble and bass,
-  split at middle C). The note beside it says what Auto chose.
+  score, and its staff: Auto, Treble, Treble 8va, Bass, Grand staff (treble and bass) or
+  Bass 8vb (for very low parts; Auto never picks it). The note beside it says what Auto
+  chose. **Only** exports just that channel, in both the MIDI and the score; press it again,
+  or **All channels**, to bring every channel back. The rhythm grid and key are still worked
+  out from the whole song, so a part on its own lines up with the full score.
 - **Score detail.** **Readable** keeps the page clean for playing; **Detailed** writes
   everything the chip does; **Balanced** sits between. Or set each part yourself (the preset
   then reads Custom): grace notes, slides as scoop / fall marks, fast warbles as trills,
   arpeggios as the landing note only, how much the dynamics are smoothed, and whether Auto
-  may put very wide parts on two staves.
+  may put very wide parts on two staves. **Two staves split at** sets the lowest note on the
+  treble staff (middle C by default). **Keep runs near the split on one staff** (on by
+  default) leaves notes within a major third of the split on the staff the line is already
+  on, so a run around middle C gets a ledger line or two instead of hopping between staves.
+  Across 207 test songs this halved the hops (3,816 to 2,024).
 - **Rhythm grid.** The detected step, steps per beat, time signature and first bar line,
   each of which you can override when the bars look wrong. **Other steps to try** lists
   alternatives with their fit, and **Back to automatic** undoes your changes. Checkboxes
@@ -146,6 +157,7 @@ is used.
 | Command | What it does |
 |---|---|
 | `convert` | Writes MIDI, and with `--sheet` also the score and quantized MIDI. |
+| `scan` | Lists the songs whose triangle or pulses still sound like drums. Takes an NSF or a folder of them. Writes no files. |
 | `info` | Prints the header: title, artist, song count, speed, region, expansion chips. |
 | `notes` | Prints what each channel plays, frame by frame (only rows that change). Pitches show cents off, so `A#4-7` is 7 cents flat; vibrato shows up this way. |
 | `log` | Prints the raw sound register writes: frame, CPU cycle in the frame, address, value. |
@@ -159,6 +171,9 @@ nsf2midi convert "Mega Man 2.nsf" --song 2 --loops 3
 nsf2midi convert "Mega Man 2.nsf" --all --out C:\Music\MegaMan2
 nsf2midi convert "Mega Man 2.nsf" --song 8 --sheet --detail readable
 nsf2midi convert "Maniac Mansion.nsf" --song 3 --sheet --meter 12/8 --units-per-beat 2
+nsf2midi convert "Akumajou Densetsu.nsf" --song 2 --sheet --parts "VRC6 Pulse 2" --part-staff "VRC6 Pulse 2=grand"
+nsf2midi convert "Metal Slader Glory.nsf" --all --min-seconds 15
+nsf2midi scan  C:\NSF
 nsf2midi info  "Mega Man 2.nsf"
 nsf2midi notes "Mega Man 2.nsf" --song 2 --seconds 10
 nsf2midi wav   "Mega Man 2.nsf" --song 2 --seconds 30 --out preview.wav
@@ -191,6 +206,9 @@ plays 120 seconds.
 | `--no-expression` | No CC11 volume changes inside notes. |
 | `--keep-tonal-drums` | Leave kicks and toms played on the triangle or pulses as notes on their channel. |
 | `--sheet` | Also write `<name>.musicxml` and `<name> (quantized).mid`. |
+| `--parts "Pulse 1,Triangle"` | Export only these channels (MIDI and score). Names ignore case; a name the song doesn't have is reported with the list of names it does have. |
+| `--exclude "Noise,DPCM"` | Leave these channels out of the MIDI and the score. |
+| `--min-seconds N` | Skip songs shorter than N seconds, for packs full of sound effects. The length is how long a song plays before it repeats or stops, so a looping alarm counts as short even though it never ends. Off by default. |
 
 ### Score options (with `--sheet`)
 
@@ -199,6 +217,10 @@ plays 120 seconds.
 | `--detail readable\|balanced\|detailed` | How many marks the score gets (default balanced). Detailed also writes trills out note by note. |
 | `--arpeggios chord\|last` | Fast arpeggios as the chord they outline, or just the note they land on. |
 | `--staff auto\|single` | `single` never splits a part onto two staves. |
+| `--part-staff "Name=mode"` | Staff for one part: `auto`, `treble`, `treble8va`, `bass`, `bass8vb` or `grand`. Repeat it for more parts. |
+| `--split-at C4` | Lowest note on the treble staff of a grand staff (a note name like `Bb3`, or a MIDI key). |
+| `--strict-split` | On a grand staff, split exactly at the split note instead of keeping runs near it on one staff. |
+| `--part-files` | Also write each part as its own `<name> - <part>.musicxml`. |
 | `--grid F` | Force the grid step to F frames, e.g. `--grid 6.5`. |
 | `--units-per-beat N` | How many steps make a beat (4 means steps are sixteenths). |
 | `--beats N` | Beats per bar. |
@@ -211,6 +233,36 @@ plays 120 seconds.
 `convert --sheet` prints a summary for each song: the tempo, grid step and how well the
 notes fit it, the key, the sensed meter, any tempo changes, and which bars repeat. When the
 fit is poor it says so; that's the time to try `--grid`, `--units-per-beat` or `--meter`.
+
+### The `scan` command
+
+Many drivers play kicks, toms and snare bodies on the triangle or a pulse. By default
+`convert` moves them to a "Kicks & toms" drum part, but some can slip through and stay
+as short notes. `scan` plays each song (the intro and one pass of the loop), applies
+the same rules, and lists only the songs where enough is left over to be worth a look:
+
+```
+nsf2midi scan C:\NSF --min-seconds 15
+Gremlins_2.nsf
+  Song 8: Triangle 7 dives left as notes (of 33); at 0:00.5, 0:01.1, 0:05.8, 0:06.5, ...
+...
+Strider.nsf
+  Song 14: Triangle 8 dives left as notes (of 165); at 0:16.2, 0:16.4, 0:16.6, 0:16.8, ...
+438 songs scanned, 8 flagged, 378 skipped as short.
+```
+
+A *dive* is a short note that falls in pitch like a kick or tom (on a pulse, only one that
+lands with a noise or DPCM hit counts, since many leads start notes with a quick drop). A
+*click* is a two- or three-frame triangle note on a noise or DPCM hit, like a snare's body,
+counted only at a pitch where most such notes land on hits (otherwise it's a fast arpeggio).
+A channel is flagged with at least 6 of them that are also at least 3 % of its notes. The
+times help you find them in the `notes` output or the app's piano roll.
+
+| Option | Meaning |
+|---|---|
+| `--song N` | Scan only song N of each file. |
+| `--min-seconds N` | Leave out songs shorter than N seconds (see `convert`). |
+| `--verbose` | List every song, with its leftovers even when they're too few to flag. |
 
 ## How the MIDI is laid out
 
@@ -243,7 +295,10 @@ fit is poor it says so; that's the time to try `--grid`, `--units-per-beat` or `
   track, lined up with the noise or DPCM hit they belong to. Some drivers also put a short
   triangle click under each snare; when it keeps landing on drum hits it becomes a snare.
   On a pulse channel a dive only counts as a drum when it's a steady pattern, so a melodic
-  fall stays a note. A pulse fall is also kept as music when it holds its pitch before
+  fall stays a note. The pattern can be part of what the pulse plays: Lagrange Point's
+  Pulse 1 plays kicks, hi-hat blips and quiet tails, and the kicks (8 or more dives from one
+  pitch, on drum hits) still move. A dive straight on from a held note is that note falling
+  off at its end (Maniac Mansion's bass), and stays. A pulse fall is also kept as music when it holds its pitch before
   dropping, steps down slowly by semitones (a chromatic run or slide), or is a quiet echo
   running into the next, louder note (Castlevania 3's pulses echo every note this way).
 - **Expansion chips.** VRC7 and 5B volumes are written as "15 minus attenuation", since
@@ -273,7 +328,8 @@ fit is poor it says so; that's the time to try `--grid`, `--units-per-beat` or `
 5. **Write.** MusicXML 4.0, one part per channel. The key comes from key finding, and
    accidentals are spelled from the key and the line (F# rather than Gb as G minor's
    leading tone, C# rising to D, Ab falling to G). Each part gets the clef with the fewest
-   ledger lines, or two staves when it jumps between bass and melody. Noise and DPCM get
+   ledger lines, or two staves when it jumps between bass and melody (notes near the split
+   stay on the staff the line is on). Noise and DPCM get
    drum staves. Empty parts are left out.
 6. **Repeats.** A looping song is written once: the intro, then the loop between repeat
    signs. If the loop isn't a whole number of bars, its last bar is written short with its
@@ -304,7 +360,7 @@ src/
     Emulation/           the 6502 CPU
     Nsf/                 NSF loading, the player, frame decoding, the audio preview
     Apu/                 sound chip models: 2A03, VRC6 and the other expansion chips
-    Conversion/          note extraction, loop finding, tonal drums, MIDI conversion
+    Conversion/          note extraction, loop finding, tonal drums and the drum scan, MIDI conversion
     Midi/                a small Standard MIDI File writer
     Notation/            beat grid, meter, quantizing, pitch spelling, repeats, MusicXML
   NsfToMidi.Gui/         the desktop app, KitsuNeSF2Midi.exe (Avalonia 11)

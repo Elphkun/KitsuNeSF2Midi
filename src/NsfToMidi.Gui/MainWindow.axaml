@@ -28,6 +28,8 @@
         <WrapPanel>
           <CheckBox Content="MIDI (as played)" IsChecked="{Binding WriteMidi}" Margin="0,0,16,0" />
           <CheckBox Content="Score (MusicXML)" IsChecked="{Binding WriteMusicXml}" Margin="0,0,16,0" />
+          <CheckBox Content="Each part as its own score" IsChecked="{Binding WritePartFiles}" IsEnabled="{Binding WriteMusicXml}" Margin="0,0,16,0"
+                    ToolTip.Tip="Also writes one MusicXML file per part, like band parts: '&lt;song&gt; - Pulse 1.musicxml'. Bar numbers match the full score." />
           <CheckBox Content="MIDI (quantized)" IsChecked="{Binding WriteQuantizedMidi}" Margin="0,0,24,0" />
           <Button Content="{Binding ExportButtonText}" Click="OnExport" Classes="accent" IsEnabled="{Binding HasFile}" Margin="0,0,8,0" />
           <Button Content="Open score" Click="OnOpenScore" IsEnabled="{Binding HasFile}" Margin="0,0,8,0"
@@ -61,10 +63,17 @@
         <TextBlock Text="{Binding LengthLabel}" Classes="hint" />
         <NumericUpDown Value="{Binding Seconds}" Minimum="5" Maximum="900" Increment="15" FormatString="0" />
         <CheckBox Content="PAL timing" IsChecked="{Binding Pal}" />
+        <StackPanel Orientation="Horizontal" Spacing="6"
+                    ToolTip.Tip="Hide sound effects and jingles: songs shorter than this many seconds before they repeat or stop. A looping alarm counts as short. Hidden songs aren't exported.">
+          <CheckBox Content="Hide under" IsChecked="{Binding HideShort}" VerticalAlignment="Center" />
+          <NumericUpDown Value="{Binding ShortSeconds}" Minimum="1" Maximum="120" Increment="5" FormatString="0" Width="56" ShowButtonSpinner="False" IsEnabled="{Binding HideShort}" />
+          <TextBlock Text="s" VerticalAlignment="Center" />
+        </StackPanel>
+        <TextBlock Text="{Binding MeasureStatus}" Classes="hint" TextWrapping="Wrap" IsVisible="{Binding MeasureStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
       </StackPanel>
       <TextBlock DockPanel.Dock="Top" Text="Songs" Classes="h" Margin="0,0,0,6" />
       <TextBlock DockPanel.Dock="Top" Text="Click a song to preview it. Checked songs are exported." Classes="hint" Margin="0,0,0,6" />
-      <ListBox ItemsSource="{Binding Songs}" SelectedItem="{Binding SelectedSong}">
+      <ListBox ItemsSource="{Binding VisibleSongs}" SelectedItem="{Binding SelectedSong}">
         <ListBox.ItemTemplate>
           <DataTemplate>
             <StackPanel Orientation="Horizontal" Spacing="4">
@@ -94,6 +103,13 @@
         <Slider Minimum="0" Maximum="21" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding Dynamics}" />
         <CheckBox Content="Two staves for very wide parts" IsChecked="{Binding AutoGrandStaff}"
                   ToolTip.Tip="When Staff is Auto, a part that jumps between bass and melody gets treble and bass staves." />
+        <Grid ColumnDefinitions="*,140" Margin="0,4,0,0">
+          <TextBlock Text="Two staves split at" VerticalAlignment="Center" />
+          <ComboBox Grid.Column="1" ItemsSource="{x:Static local:MainViewModel.SplitChoices}" SelectedIndex="{Binding SplitAt}" HorizontalAlignment="Stretch"
+                    ToolTip.Tip="The lowest note written on the treble staff of a grand staff." />
+        </Grid>
+        <CheckBox Content="Keep runs near the split on one staff" IsChecked="{Binding KeepRunsTogether}"
+                  ToolTip.Tip="Notes within a major third of the split stay on the staff the line is already on, instead of hopping between staves. Off: a strict split." />
 
         <TextBlock Text="Rhythm grid" Classes="h" />
         <TextBlock Text="The step is the shortest beat-unit most notes start on. If the bars look wrong or the fit is poor, type a step or try a suggestion." Classes="hint" />
@@ -146,8 +162,12 @@
 
     <!-- Channels and preview -->
     <Grid RowDefinitions="Auto,Auto,Auto,*">
-      <TextBlock Text="Channels" Classes="h" Margin="0,0,0,6" />
-      <Grid Grid.Row="1" ColumnDefinitions="18,140,70,70,140,*" Margin="0,0,0,4">
+      <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,6">
+        <TextBlock Text="Channels" Classes="h" Margin="0" VerticalAlignment="Center" />
+        <TextBlock Grid.Column="1" Text="Only: export just that channel (press again for all)." Classes="hint" VerticalAlignment="Center" Margin="12,0,0,0" />
+        <Button Grid.Column="2" Content="All channels" Command="{Binding AllChannels}" Padding="8,2" FontSize="12" />
+      </Grid>
+      <Grid Grid.Row="1" ColumnDefinitions="18,140,70,70,140,56,*" Margin="0,0,0,4">
         <TextBlock Grid.Column="1" Text="Channel" Classes="hint" />
         <TextBlock Grid.Column="2" Text="MIDI" Classes="hint" />
         <TextBlock Grid.Column="3" Text="Score" Classes="hint" />
@@ -156,14 +176,16 @@
       <ItemsControl Grid.Row="2" ItemsSource="{Binding Channels}">
         <ItemsControl.ItemTemplate>
           <DataTemplate>
-            <Grid ColumnDefinitions="18,140,70,70,140,*" Margin="0,1">
+            <Grid ColumnDefinitions="18,140,70,70,140,56,*" Margin="0,1">
               <Border Width="10" Height="10" CornerRadius="2" Background="{Binding Color}" VerticalAlignment="Center" />
               <TextBlock Grid.Column="1" Text="{Binding Name}" VerticalAlignment="Center" />
               <CheckBox Grid.Column="2" IsChecked="{Binding InMidi}" />
               <CheckBox Grid.Column="3" IsChecked="{Binding InSheet}" />
               <ComboBox Grid.Column="4" ItemsSource="{x:Static local:ChannelRow.StaffChoices}" SelectedIndex="{Binding Staff}"
                         IsEnabled="{Binding CanChooseStaff}" HorizontalAlignment="Stretch" Margin="0,0,8,0" />
-              <TextBlock Grid.Column="5" Text="{Binding Info}" Classes="hint" VerticalAlignment="Center" />
+              <Button Grid.Column="5" Content="Only" Command="{Binding Only}" Padding="6,1" FontSize="12" Margin="0,0,8,0"
+                      ToolTip.Tip="Export just this channel, in the MIDI and the score. Press again to bring every channel back." />
+              <TextBlock Grid.Column="6" Text="{Binding Info}" Classes="hint" VerticalAlignment="Center" />
             </Grid>
           </DataTemplate>
         </ItemsControl.ItemTemplate>

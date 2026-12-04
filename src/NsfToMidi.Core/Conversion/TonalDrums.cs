@@ -15,6 +15,8 @@ public static class TonalDrums
     public const double MinDrop = 1.2;
     /// <summary>Longest a triangle "click" (a snare's pitched body) lasts, in frames.</summary>
     public const double ClickFrames = 2.5;
+    /// <summary>Share of a pitch's clicks that must land on a noise or DPCM hit for them to be drums.</summary>
+    public const double ClickShare = 0.7;
 
     /// <summary>Move drum blips out of the tonal channels into one drum channel. Returns how many moved.</summary>
     public static int Separate(SongNotes song)
@@ -33,24 +35,7 @@ public static class TonalDrums
             // fill can reach us as one note that dives, resets and dives again), and the note
             // finder's one-frame pieces of a dive chained back together.
             var segs = ch.Notes.SelectMany(n => Segments(n)).ToList();
-            var blips = new List<List<Seg>>();
-            for (int i = 0; i < segs.Count; i++)
-            {
-                var chain = new List<Seg> { segs[i] };
-                int j = i;
-                while (j + 1 < segs.Count
-                       && (segs[j + 1].Start - chain[^1].End) * rate < 0.5
-                       && segs[j + 1].FirstPitch <= chain[^1].LastPitch + 0.2
-                       // A dive is continuous, except right after the attack: some drivers
-                       // start a kick with a frame or two high up, then drop straight to its body.
-                       && (segs[j + 1].FirstPitch >= chain[^1].LastPitch - 2.0
-                           || (chain[^1].End - chain[0].Start) * rate <= 2.5)
-                       && (segs[j + 1].End - chain[0].Start) * rate <= MaxFrames)
-                    chain.Add(segs[++j]);
-                if (!IsBlip(chain, rate)) continue;
-                blips.Add(chain);
-                i = j;
-            }
+            var blips = FindBlips(segs, rate);
 
             // A note leaves the channel only if all of it is drum; a blip that shares a note
             // with real music stays music.
@@ -67,6 +52,15 @@ public static class TonalDrums
                 int onHits = blips.Count(b => NearHit(hitTimes, b[0].Start, 2.5 / rate));
                 int samePitch = blips.GroupBy(b => (int)Math.Round(b[0].FirstPitch) / 2).Max(g => g.Count());
                 keepBlips = onHits >= blips.Count * 0.6 || samePitch >= blips.Count * 0.6;
+                // A pulse can play the kick and other things too (Lagrange Point's Pulse 1 also
+                // plays hi-hat blips and quiet tails). Then each drum is a pattern of its own:
+                // many dives on drum hits, all from one pitch. Those move, with the tail that
+                // follows each one straight on.
+                if (!keepBlips && KicksAmong(blips, ch.Notes, hitTimes, rate) is { } kicks)
+                {
+                    blips = kicks;
+                    keepBlips = true;
+                }
             }
             if (!keepBlips) blips.Clear();
             // Judged as a pattern, the falls that sound like music still go back to the channel.
@@ -83,7 +77,7 @@ public static class TonalDrums
                 {
                     var list = g.ToList();
                     int onHits = list.Count(n => NearHit(hitTimes, n.Start, 1.5 / rate));
-                    if (list.Count >= 8 && onHits >= list.Count * 0.8)
+                    if (list.Count >= 8 && onHits >= list.Count * ClickShare)
                         foreach (var n in list.Where(n => NearHit(hitTimes, n.Start, 1.5 / rate))) clicks.Add(n);
                 }
             }
@@ -120,14 +114,71 @@ public static class TonalDrums
         return moved.Count;
     }
 
+    /// <summary>
+    /// The drums in a pulse's blips when the channel plays other blips too: for each pitch, at
+    /// least 8 blips from it on a noise or DPCM hit, plus any blip that carries one
+    /// straight on (its quiet tail, cut off because the whole dive is longer than a blip). Null
+    /// when there's no such pattern.
+    /// </summary>
+    private static List<List<Seg>>? KicksAmong(List<List<Seg>> blips, List<ExtractedNote> notes, double[] hitTimes, double rate)
+    {
+        var onHit = blips.Where(b => NearHit(hitTimes, b[0].Start, 2.5 / rate) && !FallOff(b, notes, rate)).ToList();
+        if (onHit.Count < 8) return null;
+        // Each drum is its own pattern: a kick from one pitch, a hi-hat blip from another.
+        var main = onHit.GroupBy(b => (int)Math.Round(b[0].FirstPitch) / 2).Where(g => g.Count() >= 8).SelectMany(g => g).ToList();
+        if (main.Count == 0) return null;
+        var kicks = new List<List<Seg>>(main);
+        foreach (var b in blips)
+        {
+            if (kicks.Contains(b)) continue;
+            var before = kicks.FirstOrDefault(k => Math.Abs(b[0].Start - k[^1].End) * rate < 0.5 && b[0].FirstPitch <= k[^1].LastPitch + 0.2);
+            if (before != null) kicks.Add(b);
+        }
+        kicks.Sort((x, y) => x[0].Start.CompareTo(y[0].Start));
+        return kicks;
+    }
+
+    /// <summary>
+    /// A drum starts from silence (or another drum). A dive straight on from a held note is that
+    /// note falling off at its end (Maniac Mansion's bass does this), not a kick.
+    /// </summary>
+    internal static bool FallOff(List<Seg> b, List<ExtractedNote> notes, double rate) =>
+        notes.Any(n => n != b[0].Note && n.Points.Count > 0
+            && Math.Abs(n.End - b[0].Start) * rate < 0.5 && (n.End - n.Start) * rate >= 3
+            && Math.Abs(n.Points[^1].Pitch - b[0].FirstPitch) < 2);
+
+    /// <summary>Chains of pitch segments that dive like a drum (before any of the pattern rules).</summary>
+    internal static List<List<Seg>> FindBlips(List<Seg> segs, double rate)
+    {
+        var blips = new List<List<Seg>>();
+        for (int i = 0; i < segs.Count; i++)
+        {
+            var chain = new List<Seg> { segs[i] };
+            int j = i;
+            while (j + 1 < segs.Count
+                   && (segs[j + 1].Start - chain[^1].End) * rate < 0.5
+                   && segs[j + 1].FirstPitch <= chain[^1].LastPitch + 0.2
+                   // A dive is continuous, except right after the attack: some drivers
+                   // start a kick with a frame or two high up, then drop straight to its body.
+                   && (segs[j + 1].FirstPitch >= chain[^1].LastPitch - 2.0
+                       || (chain[^1].End - chain[0].Start) * rate <= 2.5)
+                   && (segs[j + 1].End - chain[0].Start) * rate <= MaxFrames)
+                chain.Add(segs[++j]);
+            if (!IsBlip(chain, rate)) continue;
+            blips.Add(chain);
+            i = j;
+        }
+        return blips;
+    }
+
     /// <summary>A stretch of one note between upward pitch jumps.</summary>
-    private sealed record Seg(ExtractedNote Note, double Start, double End, List<NotePoint> Points)
+    internal sealed record Seg(ExtractedNote Note, double Start, double End, List<NotePoint> Points)
     {
         public double FirstPitch => Points[0].Pitch;
         public double LastPitch => Points[^1].Pitch;
     }
 
-    private static IEnumerable<Seg> Segments(ExtractedNote n)
+    internal static IEnumerable<Seg> Segments(ExtractedNote n)
     {
         int from = 0;
         for (int i = 1; i <= n.Points.Count; i++)
@@ -153,7 +204,7 @@ public static class TonalDrums
     /// falls faster than a semitone and a half per frame); and a quiet echo of one note jumping
     /// down to the next, louder note (Castlevania 3's pulses do this all the time).
     /// </summary>
-    private static bool IsDive(List<Seg> chain, double rate)
+    internal static bool IsDive(List<Seg> chain, double rate)
     {
         var points = chain.SelectMany(x => x.Points).ToList();
         double firstDrop = points.First(p => p.Pitch < points[0].Pitch - 0.5).Seconds;
@@ -203,7 +254,7 @@ public static class TonalDrums
         return i > 0 && t - sorted[i - 1] <= tolerance ? sorted[i - 1] : null;
     }
 
-    private static bool NearHit(double[] sorted, double t, double tolerance)
+    internal static bool NearHit(double[] sorted, double t, double tolerance)
     {
         int i = Array.BinarySearch(sorted, t);
         if (i < 0) i = ~i;

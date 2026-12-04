@@ -32,16 +32,18 @@ public static class MusicXmlWriter
         _ => ("Square Synthesizer", "synth.tone.square"),
     };
 
-    public static void Write(QSong song, string path, NotationOptions? options = null)
+    /// <param name="only">Write just this part (a part file), numbered by the same bars as the full score.</param>
+    public static void Write(QSong song, string path, NotationOptions? options = null, QPart? only = null)
     {
         var settings = new XmlWriterSettings { Indent = true, Encoding = new UTF8Encoding(false) };
         using var w = XmlWriter.Create(path, settings);
-        Write(song, w, options);
+        Write(song, w, options, only);
     }
 
-    public static void Write(QSong song, XmlWriter w, NotationOptions? options = null)
+    public static void Write(QSong song, XmlWriter w, NotationOptions? options = null, QPart? only = null)
     {
         var o = options ?? new NotationOptions();
+        var parts = only != null ? new List<QPart> { only } : song.Parts;
         var g = song.Grid;
         int upb = g.UnitsPerBar;
         int firstUnit = song.Parts.SelectMany(p => p.Notes).Select(n => n.Start).DefaultIfEmpty(0).Min();
@@ -55,7 +57,7 @@ public static class MusicXmlWriter
         w.WriteAttributeString("version", "4.0");
 
         w.WriteStartElement("work");
-        w.WriteElementString("work-title", song.Title);
+        w.WriteElementString("work-title", only != null ? $"{song.Title} ({only.Name})" : song.Title);
         w.WriteEndElement();
         w.WriteStartElement("identification");
         if (song.Composer.Length > 0)
@@ -69,9 +71,9 @@ public static class MusicXmlWriter
 
         // Part list.
         w.WriteStartElement("part-list");
-        for (int i = 0; i < song.Parts.Count; i++)
+        for (int i = 0; i < parts.Count; i++)
         {
-            var p = song.Parts[i];
+            var p = parts[i];
             string id = $"P{i + 1}";
             w.WriteStartElement("score-part"); w.WriteAttributeString("id", id);
             w.WriteElementString("part-name", p.Name);
@@ -109,8 +111,8 @@ public static class MusicXmlWriter
         }
         w.WriteEndElement();
 
-        for (int i = 0; i < song.Parts.Count; i++)
-            WritePart(w, song, song.Parts[i], $"P{i + 1}", i == 0, barZero, bars, o);
+        for (int i = 0; i < parts.Count; i++)
+            WritePart(w, song, parts[i], $"P{i + 1}", i == 0, barZero, bars, o);
 
         w.WriteEndElement();
         w.WriteEndDocument();
@@ -177,8 +179,9 @@ public static class MusicXmlWriter
         var staves = new List<List<QNote>>();
         if (staff == StaffMode.Grand)
         {
-            staves.Add(SplitStaff(part.Notes, k => k >= o.GrandStaffSplit, graces: true));
-            staves.Add(SplitStaff(part.Notes, k => k < o.GrandStaffSplit, graces: false));
+            var (upper, lower) = SplitGrandStaff(part.Notes, o.GrandStaffSplit, o.GrandStaffBand, upb);
+            staves.Add(upper);
+            staves.Add(lower);
         }
         else staves.Add(part.Notes);
 
@@ -238,6 +241,7 @@ public static class MusicXmlWriter
                 {
                     case StaffMode.Grand: WriteClef(w, "G", 2, 0, 1); WriteClef(w, "F", 4, 0, 2); break;
                     case StaffMode.Bass: WriteClef(w, "F", 4, 0, null); break;
+                    case StaffMode.Bass8vb: WriteClef(w, "F", 4, -1, null); break;
                     case StaffMode.Treble8va: WriteClef(w, "G", 2, 1, null); break;
                     default: WriteClef(w, "G", 2, 0, null); break;
                 }
@@ -376,19 +380,42 @@ public static class MusicXmlWriter
         return treble <= bass ? StaffMode.Treble : StaffMode.Bass;
     }
 
-    /// <summary>The notes (or parts of chords) that belong on one staff of a grand staff.</summary>
-    private static List<QNote> SplitStaff(List<QNote> notes, Func<int, bool> onStaff, bool graces)
+    /// <summary>
+    /// Share a part's notes (or parts of chords) between the two staves of a grand staff. Keys at
+    /// or above <paramref name="split"/> go up, the rest down, except that a key within
+    /// <paramref name="band"/> semitones of the split stays on the staff the line is already on:
+    /// a run wandering around middle C reads better on one staff with a ledger line or two than
+    /// hopping back and forth. After a rest of a bar or more the line starts fresh.
+    /// </summary>
+    public static (List<QNote> Upper, List<QNote> Lower) SplitGrandStaff(List<QNote> notes, int split, int band, int unitsPerBar)
     {
-        var list = new List<QNote>();
+        var upper = new List<QNote>();
+        var lower = new List<QNote>();
+        bool? onUpper = null;
+        int lastEnd = int.MinValue;
         foreach (var n in notes)
         {
-            var keys = n.Keys.Where(onStaff).ToList();
-            if (keys.Count == 0) continue;
-            var copy = new QNote { Start = n.Start, Length = n.Length, Keys = keys, Volume = n.Volume, Shape = n.Shape };
-            if (graces) copy.Grace.AddRange(n.Grace);
-            list.Add(copy);
+            if (n.Start - lastEnd >= unitsPerBar) onUpper = null;
+            lastEnd = Math.Max(lastEnd, n.End);
+            bool Up(int k) => k >= split + band || k < split - band ? k >= split : onUpper ?? k >= split;
+            var up = n.Keys.Where(Up).ToList();
+            var down = n.Keys.Where(k => !Up(k)).ToList();
+            // The line follows the melody note: the top of a chord.
+            onUpper = Up(n.Keys.Max());
+            if (up.Count > 0)
+            {
+                var copy = new QNote { Start = n.Start, Length = n.Length, Keys = up, Volume = n.Volume, Shape = n.Shape, TrillUpper = n.TrillUpper };
+                copy.Grace.AddRange(n.Grace);
+                upper.Add(copy);
+            }
+            if (down.Count > 0)
+            {
+                var copy = new QNote { Start = n.Start, Length = n.Length, Keys = down, Volume = n.Volume, Shape = n.Shape, TrillUpper = up.Count == 0 ? n.TrillUpper : null };
+                if (up.Count == 0) copy.Grace.AddRange(n.Grace);
+                lower.Add(copy);
+            }
         }
-        return list;
+        return (upper, lower);
     }
 
     // The next *different* pitch decides which way a chromatic note leans (C# C# D).

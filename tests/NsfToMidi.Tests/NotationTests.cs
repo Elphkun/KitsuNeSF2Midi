@@ -86,6 +86,79 @@ public class NotationTests
         foreach (var f in files) File.Delete(f);
     }
 
+    private static QNote N(int start, int key, int len = 1) => new() { Start = start, Length = len, Keys = new() { key } };
+
+    [Fact]
+    public void GrandStaffKeepsRunsNearTheSplitTogether()
+    {
+        // A line climbing from the bass through middle C and back down: B3 C4 D4 C4 B3 A3 G3.
+        var notes = new[] { 48, 52, 55, 59, 60, 62, 60, 59, 57, 55, 72 }.Select((k, i) => N(i, k)).ToList();
+        var (upper, lower) = MusicXmlWriter.SplitGrandStaff(notes, 60, 4, 16);
+        // Strict split would hop at every crossing; with the band the run stays on the bass staff
+        // until it leaves the band, and the high C (72) still goes up.
+        Assert.Equal(new[] { 72 }, upper.SelectMany(n => n.Keys));
+        Assert.Equal(10, lower.Count);
+
+        var (strictUp, _) = MusicXmlWriter.SplitGrandStaff(notes, 60, 0, 16);
+        Assert.Equal(new[] { 60, 62, 60, 72 }, strictUp.SelectMany(n => n.Keys));
+
+        // Coming down from the treble the same notes stay up.
+        var down = new[] { 72, 67, 62, 60, 59, 57, 48 }.Select((k, i) => N(i, k)).ToList();
+        var (u2, l2) = MusicXmlWriter.SplitGrandStaff(down, 60, 4, 16);
+        Assert.Equal(new[] { 72, 67, 62, 60, 59, 57 }, u2.SelectMany(n => n.Keys));
+        Assert.Equal(new[] { 48 }, l2.SelectMany(n => n.Keys));
+
+        // After a bar of rest the line starts fresh from the plain split.
+        var gap = new List<QNote> { N(0, 72), N(1, 59), N(40, 59) };
+        var (u3, l3) = MusicXmlWriter.SplitGrandStaff(gap, 60, 4, 16);
+        Assert.Equal(2, u3.Count);
+        Assert.Single(l3);
+    }
+
+    [Fact]
+    public void WritesPartFilesAndLowClefs()
+    {
+        string path = TestFiles.Find("Mega_Man_2.nsf");
+        if (!File.Exists(path)) return;
+        var nsf = NsfFile.Load(path);
+        var settings = new ExportSettings { Seconds = 20, DetectLoop = false, WriteMidi = false, WriteQuantizedMidi = false, WritePartFiles = true };
+        settings.Staves["triangle"] = StaffMode.Bass8vb;     // names match without case
+        settings.SheetExclude.Add("noise");
+        var a = SongExporter.Analyze(nsf, 2, settings);
+        Assert.DoesNotContain(a.Sheet.Parts, p => p.Name == "Noise");
+
+        string stem = Path.Combine(Path.GetTempPath(), "nsf2midi-parts-test");
+        var files = SongExporter.Export(nsf, a, stem, settings);
+        Assert.Contains(stem + " - Pulse 1.musicxml", files);
+        Assert.Contains(stem + " - Triangle.musicxml", files);
+        var full = new XmlDocument(); full.Load(stem + ".musicxml");
+        var tri = new XmlDocument(); tri.Load(stem + " - Triangle.musicxml");
+        Assert.Single(tri.SelectNodes("//part")!.Cast<XmlNode>());
+        Assert.Contains("(Triangle)", tri.SelectSingleNode("//work-title")!.InnerText);
+        Assert.Equal("-1", tri.SelectSingleNode("//clef/clef-octave-change")!.InnerText);
+        // Same bars as the full score, and the tempo mark comes along.
+        Assert.Equal(full.SelectNodes("//part[1]/measure")!.Count, tri.SelectNodes("//part/measure")!.Count);
+        Assert.NotNull(tri.SelectSingleNode("//sound[@tempo]"));
+        foreach (var f in files) File.Delete(f);
+    }
+
+    [Theory]
+    [InlineData("C4", 60)]
+    [InlineData("a3", 57)]
+    [InlineData("Bb3", 58)]
+    [InlineData("F#3", 54)]
+    [InlineData("64", 64)]
+    public void ParsesNoteNames(string text, int key) => Assert.Equal(key, SongExporter.ParseKey(text));
+
+    [Fact]
+    public void ParsesStaffNames()
+    {
+        Assert.Equal(StaffMode.Grand, SongExporter.ParseStaff("grand"));
+        Assert.Equal(StaffMode.Bass8vb, SongExporter.ParseStaff("Bass 8vb"));
+        Assert.Equal(StaffMode.Treble8va, SongExporter.ParseStaff("treble8va"));
+        Assert.Null(SongExporter.ParseStaff("alto"));
+    }
+
     [Fact]
     public void LoopStartsWhereTheMusicRepeatsEvenIfTheFirstPassIsSofter()
     {

@@ -28,9 +28,13 @@ public abstract class Observable : INotifyPropertyChanged
 public sealed class SongItem : Observable
 {
     private bool _checked = true;
+    private double? _seconds;
     public required int Index { get; init; }
-    public string Label => $"Song {Index + 1:D2}";
+    public string Label => _seconds is double t ? $"Song {Index + 1:D2}   {(int)(t / 60)}:{(int)(t % 60):D2}" : $"Song {Index + 1:D2}";
     public bool IsChecked { get => _checked; set => Set(ref _checked, value); }
+    /// <summary>How long the song plays before it repeats or stops, once measured (null: not yet, or no loop found).</summary>
+    public double? Seconds { get => _seconds; set { if (Set(ref _seconds, value)) OnPropertyChanged(nameof(Label)); } }
+    public bool Measured { get; set; }
 }
 
 /// <summary>One channel's row in the channel table: what to export and how to lay it out.</summary>
@@ -43,6 +47,7 @@ public sealed class ChannelRow : Observable
     public required string Name { get; init; }
     public required bool IsDrums { get; init; }
     public required IBrush Color { get; init; }
+    public required MainViewModel Owner { get; init; }
     public bool InMidi { get => _inMidi; set => Set(ref _inMidi, value); }
     public bool InSheet { get => _inSheet; set => Set(ref _inSheet, value); }
     /// <summary>Index into <see cref="StaffChoices"/>; same order as <see cref="StaffMode"/>.</summary>
@@ -51,7 +56,10 @@ public sealed class ChannelRow : Observable
     /// <summary>Note count, and what Auto picked.</summary>
     public string Info { get => _info; set => Set(ref _info, value); }
 
-    public static string[] StaffChoices { get; } = { "Auto", "Treble", "Treble 8va", "Bass", "Grand staff" };
+    public static string[] StaffChoices { get; } = { "Auto", "Treble", "Treble 8va", "Bass", "Grand staff", "Bass 8vb" };
+
+    /// <summary>Export only this channel (MIDI and score); pressed again, export every channel.</summary>
+    public void Only() => Owner.SoloChannel(this);
 }
 
 /// <summary>A grid step the user can try with one click.</summary>
@@ -73,6 +81,8 @@ public sealed class MainViewModel : Observable
     private decimal _midiLoops = 2;
 
     private int _detail = 1;
+    private bool _keepRunsTogether = true, _writePartFiles;
+    private int _splitAt = 3;
     private bool _grace = true, _articulations = true, _arpeggioLast, _autoGrand = true, _trills = true, _triplets = true, _swing = true, _slips = true;
     private double _dynamics = 9;
     private bool _applyingPreset;
@@ -116,6 +126,89 @@ public sealed class MainViewModel : Observable
     }
 
     public ObservableCollection<SongItem> Songs { get; } = new();
+    /// <summary>The songs the list shows: all of them, or only the long ones when short tracks are hidden.</summary>
+    public ObservableCollection<SongItem> VisibleSongs { get; } = new();
+
+    private bool _hideShort;
+    private decimal _shortSeconds = 15;
+    private string _measureStatus = "";
+    private CancellationTokenSource? _measureCancel;
+
+    /// <summary>Hide songs shorter than <see cref="ShortSeconds"/> (sound effects), measured before they repeat.</summary>
+    public bool HideShort
+    {
+        get => _hideShort;
+        set { if (Set(ref _hideShort, value)) { if (value) MeasureSongs(); UpdateVisibleSongs(); } }
+    }
+    public decimal ShortSeconds { get => _shortSeconds; set { if (Set(ref _shortSeconds, value)) UpdateVisibleSongs(); } }
+    public string MeasureStatus { get => _measureStatus; private set => Set(ref _measureStatus, value); }
+
+    private bool IsHidden(SongItem s) => HideShort && SongExporter.IsShort(
+        s.Seconds is double t ? new LoopInfo(LoopKind.Ends, 0, 0, t) : LoopInfo.NotFound, (double)ShortSeconds);
+
+    private void UpdateVisibleSongs()
+    {
+        var keep = SelectedSong;
+        var show = Songs.Where(s => !IsHidden(s)).ToList();
+        int hidden = Songs.Count - show.Count;
+        if (_measureCancel == null) MeasureStatus = hidden > 0 ? $"{hidden} short tracks hidden." : "";
+        if (show.SequenceEqual(VisibleSongs)) return;
+        // Change the list item by item: clearing it would also clear the selection.
+        for (int i = VisibleSongs.Count - 1; i >= 0; i--)
+            if (!show.Contains(VisibleSongs[i])) VisibleSongs.RemoveAt(i);
+        for (int i = 0; i < show.Count; i++)
+            if (i >= VisibleSongs.Count || VisibleSongs[i] != show[i]) VisibleSongs.Insert(i, show[i]);
+        if (keep != null && !show.Contains(keep)) SelectedSong = show.FirstOrDefault();
+    }
+
+    /// <summary>Find each song's length in the background (a second or so each, a few at a time).</summary>
+    private void MeasureSongs()
+    {
+        if (_nsf == null || _measureCancel != null) return;
+        var todo = Songs.Where(s => !s.Measured).ToList();
+        if (todo.Count == 0) return;
+        var nsf = _nsf;
+        bool pal = Pal;
+        var cancel = _measureCancel = new CancellationTokenSource();
+        int done = 0;
+        MeasureStatus = $"Measuring song lengths: 0 of {todo.Count}...";
+        Task.Run(() =>
+        {
+            var options = new ParallelOptions { CancellationToken = cancel.Token, MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1) };
+            try
+            {
+                Parallel.ForEach(todo, options, song =>
+                {
+                    double? t;
+                    try { t = SongExporter.MeasureSeconds(nsf, song.Index, pal); }
+                    catch (Exception) { t = null; }
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (cancel.IsCancellationRequested) return;
+                        song.Seconds = t;
+                        song.Measured = true;
+                        MeasureStatus = $"Measuring song lengths: {++done} of {todo.Count}...";
+                        UpdateVisibleSongs();
+                    });
+                });
+            }
+            catch (OperationCanceledException) { }
+        }).ContinueWith(_ => Dispatcher.UIThread.Post(() =>
+        {
+            if (_measureCancel != cancel) return;
+            _measureCancel = null;
+            cancel.Dispose();
+            MeasureStatus = "";
+            UpdateVisibleSongs();
+        }));
+    }
+
+    private void StopMeasuring()
+    {
+        _measureCancel?.Cancel();
+        _measureCancel = null;
+        MeasureStatus = "";
+    }
     public ObservableCollection<ChannelRow> Channels { get; } = new();
 
     public string NsfPath { get => _nsfPath; private set => Set(ref _nsfPath, value); }
@@ -158,6 +251,12 @@ public sealed class MainViewModel : Observable
     public bool ArpeggioLastNote { get => _arpeggioLast; set => SetDetail(ref _arpeggioLast, value); }
     public bool TrillMarks { get => _trills; set => SetDetail(ref _trills, value); }
     public bool AutoGrandStaff { get => _autoGrand; set { if (Set(ref _autoGrand, value)) Schedule(); } }
+    /// <summary>Where a grand staff splits: index into <see cref="SplitChoices"/>.</summary>
+    public int SplitAt { get => _splitAt; set { if (Set(ref _splitAt, value)) Schedule(); } }
+    public static string[] SplitChoices { get; } = { "G3", "A3", "B3", "C4 (middle C)", "D4", "E4" };
+    private static readonly int[] SplitKeys = { 55, 57, 59, 60, 62, 64 };
+    /// <summary>Notes near the split stay on the staff the line is on.</summary>
+    public bool KeepRunsTogether { get => _keepRunsTogether; set { if (Set(ref _keepRunsTogether, value)) Schedule(); } }
     public bool Triplets { get => _triplets; set { if (Set(ref _triplets, value)) Schedule(); } }
     public bool Swing { get => _swing; set { if (Set(ref _swing, value)) Schedule(); } }
     public bool Slips { get => _slips; set { if (Set(ref _slips, value)) Schedule(); } }
@@ -233,6 +332,25 @@ public sealed class MainViewModel : Observable
     public bool WriteMidi { get => _writeMidi; set => Set(ref _writeMidi, value); }
     public bool WriteMusicXml { get => _writeXml; set => Set(ref _writeXml, value); }
     public bool WriteQuantizedMidi { get => _writeQMidi; set => Set(ref _writeQMidi, value); }
+    /// <summary>Also write each part of the score as its own file.</summary>
+    public bool WritePartFiles { get => _writePartFiles; set => Set(ref _writePartFiles, value); }
+
+    /// <summary>Export only this channel; if it already is the only one, export them all again.</summary>
+    public void SoloChannel(ChannelRow row)
+    {
+        bool alreadyAlone = Channels.All(c => (c == row) == c.InSheet && (c == row) == c.InMidi);
+        foreach (var c in Channels)
+        {
+            c.InMidi = alreadyAlone || c == row;
+            c.InSheet = alreadyAlone || c == row;
+        }
+    }
+
+    /// <summary>Every channel back into both outputs.</summary>
+    public void AllChannels()
+    {
+        foreach (var c in Channels) { c.InMidi = true; c.InSheet = true; }
+    }
 
     public string Detected { get => _detected; private set => Set(ref _detected, value); }
     public string Status { get => _status; set => Set(ref _status, value); }
@@ -266,14 +384,18 @@ public sealed class MainViewModel : Observable
         if (OutputFolder.Length == 0) OutputFolder = Path.GetDirectoryName(Path.GetFullPath(path)) ?? "";
         _cached = null; _cachedKey = null;
         Channels.Clear();
+        StopMeasuring();
         Songs.Clear();
         for (int i = 0; i < n.TotalSongs; i++) Songs.Add(new SongItem { Index = i });
+        VisibleSongs.Clear();
+        foreach (var s in Songs) VisibleSongs.Add(s);
+        if (HideShort) MeasureSongs();
         OnPropertyChanged(nameof(HasFile));
         SelectedSong = Songs.Count > 0 ? Songs[Math.Clamp(n.StartingSong - 1, 0, Songs.Count - 1)] : null;
         Status = $"Opened {Path.GetFileName(path)}.";
     }
 
-    public void SelectAll(bool on) { foreach (var s in Songs) s.IsChecked = on; }
+    public void SelectAll(bool on) { foreach (var s in VisibleSongs) s.IsChecked = on; }
 
     private void Schedule() { _debounce.Stop(); _debounce.Start(); }
 
@@ -316,10 +438,13 @@ public sealed class MainViewModel : Observable
                 Articulations = Articulations,
                 DynamicsWindow = (int)Dynamics,
                 AutoGrandStaff = AutoGrandStaff,
+                GrandStaffSplit = SplitKeys[Math.Clamp(SplitAt, 0, SplitKeys.Length - 1)],
+                GrandStaffBand = KeepRunsTogether ? 4 : 0,
             },
             WriteMidi = WriteMidi,
             WriteMusicXml = WriteMusicXml,
             WriteQuantizedMidi = WriteQuantizedMidi,
+            WritePartFiles = WritePartFiles && WriteMusicXml,
         };
         foreach (var c in Channels)
         {
@@ -417,7 +542,7 @@ public sealed class MainViewModel : Observable
             int i = 0;
             foreach (var n in names)
             {
-                var row = new ChannelRow { Name = n.Name, IsDrums = n.Drums, Color = Palette[i++ % Palette.Length] };
+                var row = new ChannelRow { Name = n.Name, IsDrums = n.Drums, Color = Palette[i++ % Palette.Length], Owner = this };
                 row.PropertyChanged += ChannelChanged;
                 Channels.Add(row);
             }
@@ -432,6 +557,7 @@ public sealed class MainViewModel : Observable
                     StaffMode.Grand => "grand staff",
                     StaffMode.Treble8va => "treble 8va",
                     StaffMode.Bass => "bass clef",
+                    StaffMode.Bass8vb => "bass 8vb",
                     _ => "treble clef",
                 };
             row.Info = $"{n.Count} {(n.Drums ? "hits" : "notes")}{staff}";
@@ -447,7 +573,7 @@ public sealed class MainViewModel : Observable
         if (_nsf == null) return written;
         var nsf = _nsf;
         var settings = BuildSettings();
-        var songs = Songs.Where(s => s.IsChecked).Select(s => s.Index).ToList();
+        var songs = VisibleSongs.Where(s => s.IsChecked).Select(s => s.Index).ToList();
         if (songs.Count == 0 && SelectedSong != null) songs.Add(SelectedSong.Index);
         string folder = OutputFolder;
         string baseName = Path.GetFileNameWithoutExtension(NsfPath);
