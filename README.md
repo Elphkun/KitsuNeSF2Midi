@@ -144,12 +144,16 @@ back into one bending note.
    beats get 3-brackets in the score and exact two-thirds timing in the quantized MIDI;
    a staff playing plain eighths under another staff's triplets keeps its eighths.
    `--no-triplets` (or the GUI checkbox) keeps every beat straight.
+   **Swing:** a song that plays its pairs long-short all the way through (Batman song 6
+   plays sixteenths 8 + 6 frames) is written as even notes under a "Swing 16ths (4:3)"
+   marking; the quantized MIDI still plays them long-short. Triplets win where they fit
+   clearly better. `--no-swing` (or the GUI checkbox) turns this off.
 2. **Quantize.** Note starts and lengths snap to the grid; each channel is one voice.
 3. **Simplify.** Vibrato and envelopes are dropped. Sweeps become falloff/doit marks
    (written at the pitch they start from), slides into a note become scoop/plop. Short
    notes leading into a held note become grace notes; fast arpeggios become chords; fast
    two-note warbles become one note with a trill mark.
-   Loudness becomes dynamics (pp to ff), smoothed so echoes don't add markings.
+   Loudness becomes dynamics (pp to ff), smoothed so echoes and loud-soft accents don't add markings (a new level has to last a while).
 4. **Meter.** Music repeats in whole bars, so the converter checks how often notes come
    back 2, 3, 4, 5, 6 and 7 beats later (and at multiples of those). The bar length the
    music repeats at best is the time signature: 4/4 by default, 3/4 or 5/4 or 7/4 only
@@ -177,9 +181,10 @@ or the driver's timing wobbles), or the bars are shifted, override the guesses:
 - `--arpeggios chord|last` writes fast arpeggios as chords, or just the note they land on.
 - `--staff single` keeps every part on one staff (by default very wide parts get two).
 - `--no-triplets` writes every beat on the straight grid.
+- `--no-swing` writes swung notes where they fall instead of even notes marked Swing.
 
-Things that still need a human: swing (Maniac Mansion song 4 is written as triplets, which
-is exact but busy), small tempo drifts that aren't real tempo changes, and mid-song meter changes.
+Things that still need a human: rhythms that mix even and late notes (Maniac Mansion
+song 4 is written as triplets, which is exact but busy), small tempo drifts that aren't real tempo changes, and mid-song meter changes.
 
 ## Test files
 

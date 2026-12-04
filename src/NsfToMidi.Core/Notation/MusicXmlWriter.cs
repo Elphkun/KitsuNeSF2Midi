@@ -117,6 +117,40 @@ public static class MusicXmlWriter
     }
 
     /// <summary>A metronome mark (and the playback tempo) for the tempo at a unit, offset into the bar in units.</summary>
+    /// <summary>"Swing 16ths (2:1)": even notes in the score, played long-short.</summary>
+    private static void WriteSwing(XmlWriter w, BeatGrid g)
+    {
+        var (first, second) = SwingRatio(g.SwingRatio);
+        string name = g.SwingNoteName == "8th" ? "8ths" : g.SwingNoteName + "s";
+        w.WriteStartElement("direction"); w.WriteAttributeString("placement", "above");
+        w.WriteStartElement("direction-type");
+        w.WriteStartElement("words"); w.WriteAttributeString("font-weight", "bold");
+        w.WriteString($"Swing {name} ({first}:{second})");
+        w.WriteEndElement();
+        w.WriteEndElement();
+        w.WriteStartElement("sound");
+        w.WriteStartElement("swing");
+        w.WriteElementString("first", first.ToString());
+        w.WriteElementString("second", second.ToString());
+        w.WriteElementString("swing-type", g.SwingNoteName == "8th" ? "eighth" : g.SwingNoteName);
+        w.WriteEndElement();
+        w.WriteEndElement();
+        w.WriteEndElement();
+    }
+
+    /// <summary>The simplest long:short ratio close to the real one (3:2, 2:1, 5:2, 3:1...).</summary>
+    public static (int first, int second) SwingRatio(double ratio)
+    {
+        (int, int) best = (1, 1); double err = double.MaxValue;
+        for (int b = 1; b <= 4; b++)
+            for (int a = b + 1; a <= 4 * b; a++)
+            {
+                double e = Math.Abs(a / (double)(a + b) - ratio);
+                if (e < err - 0.01) { err = e; best = (a, b); }
+            }
+        return best;
+    }
+
     private static void WriteTempo(XmlWriter w, BeatGrid g, int unit, int offset)
     {
         w.WriteStartElement("direction"); w.WriteAttributeString("placement", "above");
@@ -161,10 +195,20 @@ public static class MusicXmlWriter
             var notes = staves[0];
             var bands = notes.Select(n => DynamicBand(n.Volume)).ToList();
             int half = o.DynamicsWindow / 2;
+            var median = new int[notes.Count];
             for (int i = 0; i < notes.Count; i++)
             {
                 var window = bands.Skip(Math.Max(0, i - half)).Take(o.DynamicsWindow).OrderBy(b => b).ToList();
-                smoothBand[notes[i]] = window[window.Count / 2];
+                median[i] = window[window.Count / 2];
+            }
+            // Change only when the new level holds for a while: accents that alternate loud-soft
+            // (Batman song 6 does it on every note) would otherwise flip the marking each note.
+            int hold = Math.Max(1, half);
+            int cur = notes.Count > 0 ? median[0] : 0;
+            for (int i = 0; i < notes.Count; i++)
+            {
+                if (median[i] != cur && Enumerable.Range(i, Math.Min(hold, notes.Count - i)).All(j => median[j] == median[i])) cur = median[i];
+                smoothBand[notes[i]] = cur;
             }
         }
 
@@ -200,6 +244,7 @@ public static class MusicXmlWriter
                 w.WriteEndElement();
 
                 if (first) WriteTempo(w, g, barZero, 0);
+                if (first && g.HasSwing) WriteSwing(w, g);
             }
 
             int barUnit = barZero + bar * upb;

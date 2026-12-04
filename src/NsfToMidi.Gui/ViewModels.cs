@@ -73,7 +73,7 @@ public sealed class MainViewModel : Observable
     private decimal _midiLoops = 2;
 
     private int _detail = 1;
-    private bool _grace = true, _articulations = true, _arpeggioLast, _autoGrand = true, _trills = true, _triplets = true;
+    private bool _grace = true, _articulations = true, _arpeggioLast, _autoGrand = true, _trills = true, _triplets = true, _swing = true;
     private double _dynamics = 9;
     private bool _applyingPreset;
 
@@ -159,6 +159,7 @@ public sealed class MainViewModel : Observable
     public bool TrillMarks { get => _trills; set => SetDetail(ref _trills, value); }
     public bool AutoGrandStaff { get => _autoGrand; set { if (Set(ref _autoGrand, value)) Schedule(); } }
     public bool Triplets { get => _triplets; set { if (Set(ref _triplets, value)) Schedule(); } }
+    public bool Swing { get => _swing; set { if (Set(ref _swing, value)) Schedule(); } }
 
     private void SetDetail<T>(ref T field, T value, [CallerMemberName] string? name = null)
     {
@@ -304,6 +305,7 @@ public sealed class MainViewModel : Observable
                 Arpeggios = ArpeggioLastNote ? ArpeggioStyle.LastNote : ArpeggioStyle.Chord,
                 Trills = TrillMarks,
                 Triplets = Triplets,
+                Swing = Swing,
             },
             Notation = new NotationOptions
             {
@@ -372,7 +374,8 @@ public sealed class MainViewModel : Observable
                 : $"{q.Grid.Sections.Select(x => q.Grid.BeatBpmAt(x.FromUnit)).Min():F0}-{q.Grid.Sections.Select(x => q.Grid.BeatBpmAt(x.FromUnit)).Max():F0} BPM";
             Detected = $"{bpm}{(q.Grid.IsCompound ? " (dotted quarter)" : "")}   ·   {q.Grid.Meter}   ·   key {SongExporter.KeyName(q.KeyFifths, q.KeyIsMinor)}   ·   " +
                        $"grid step {q.Grid.StepFrames:F2} frames{(tempo != null ? " at the start" : "")} (1/{q.Grid.StraightUnitsPerQuarter * 4} note)" +
-                       (q.Grid.HasTriplets ? $"   ·   triplets in {q.Grid.TripletBeats.Count} beats" : "") + $"   ·   fit {q.Grid.Fit:P0}" +
+                       (q.Grid.HasTriplets ? $"   ·   triplets in {q.Grid.TripletBeats.Count} beats" : "") +
+                       (q.Grid.HasSwing ? $"   ·   swing {q.Grid.SwingNoteName}s (late note at {q.Grid.SwingRatio:P0} of the pair)" : "") + $"   ·   fit {q.Grid.Fit:P0}" +
                        (q.Grid.Fit < 0.85 ? "   ·   poor fit: try another grid step (right-hand panel)" : "") +
                        (tempo != null ? $"\nTempo changes {q.Grid.Sections.Count - 1} times: {tempo}" : "") +
                        (settings.DetectLoop ? "\n" + LoopText(a) : "");

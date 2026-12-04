@@ -15,6 +15,7 @@ using NsfToMidi.Core.Nsf;
 //     --keep-tonal-drums                   leave kicks/toms played on the triangle or pulses as notes
 //                                          (by default they move to a "Kicks & toms" drum part).
 //     --no-triplets                        keep every beat on the straight grid (no triplets).
+//     --no-swing                           write swung (long-short) pairs where they fall, not as even notes marked Swing.
 //     --arpeggios chord|last               fast arpeggios as chords, or just the note they land on.
 //     --staff auto|single                  single = never split a part onto two staves.
 //     By default convert finds where the song loops: the MIDI is the intro plus the loop twice
@@ -40,7 +41,7 @@ bool pal = false, all = false, bend = true, expression = true, sheet = false, to
 double? gridFrames = null;
 int? unitsPerBeat = null, beatsPerBar = null, barOffset = null;
 int loops = 2;
-bool triplets = true;
+bool triplets = true, swing = true;
 int beatType = 4;
 string? outPath = null;
 string detail = "balanced", arpeggios = "chord", staffArg = "auto";
@@ -56,6 +57,7 @@ for (int i = 2; i < args.Length; i++)
         case "--no-bend": bend = false; break;
         case "--no-expression": expression = false; break;
         case "--no-triplets": triplets = false; break;
+        case "--no-swing": swing = false; break;
         case "--keep-tonal-drums": tonalDrums = false; break;
         case "--sheet": sheet = true; break;
         case "--grid": gridFrames = double.Parse(args[++i], CultureInfo.InvariantCulture); break;
@@ -114,6 +116,7 @@ switch (command)
                 Arpeggios = arpeggios == "last" ? ArpeggioStyle.LastNote : ArpeggioStyle.Chord,
                 Trills = detail != "detailed",
                 Triplets = triplets,
+                Swing = swing,
             },
             Notation = detail switch
             {

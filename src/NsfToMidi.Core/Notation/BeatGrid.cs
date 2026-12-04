@@ -68,7 +68,9 @@ public sealed class BeatGrid
         return s;
     }
 
-    public double ToUnits(double seconds)
+    public double ToUnits(double seconds) => Swing(LinearUnits(seconds));
+
+    private double LinearUnits(double seconds)
     {
         if (!HasTempoChanges) return (seconds - OriginSeconds) / UnitSeconds;
         var s = SectionAtSeconds(seconds);
@@ -78,10 +80,113 @@ public sealed class BeatGrid
     /// <summary>When a grid unit (or a fraction of one) falls, in seconds.</summary>
     public double SecondsAt(double unit)
     {
+        unit = Unswing(unit);
         if (!HasTempoChanges) return OriginSeconds + unit * UnitSeconds;
         var s = SectionAtUnit(unit);
         return s.StartSeconds + (unit - s.FromUnit) * s.UnitSeconds;
     }
+
+    // ---- Swing ----
+    // A swung song plays each pair of notes long-short (e.g. 7 frames + 3) instead of even.
+    // It is written as even notes with a "Swing" marking: the grid stretches the first half
+    // of each pair and squeezes the second, so the late note lands on the half-way point.
+
+    /// <summary>Units in one swung pair (e.g. 2 = two sixteenths); 0 when the song isn't swung.</summary>
+    public int SwingSpan { get; init; }
+    /// <summary>Where the second note of a pair really falls, as a share of the pair (0.5 = even, 0.67 = triplet feel).</summary>
+    public double SwingRatio { get; init; } = 0.5;
+    /// <summary>Where a swung pair really starts, in linear units (can fall between units).</summary>
+    public double SwingAnchor { get; init; }
+    /// <summary>The written unit of that pair start.</summary>
+    public int SwingBase => (int)Math.Round(SwingAnchor);
+    public bool HasSwing => SwingSpan > 0;
+    /// <summary>The note value of a swung note, e.g. "16th".</summary>
+    public string SwingNoteName => (SwingSpan / 2.0 / UnitsPerQuarter) switch { 1 => "quarter", 0.5 => "8th", 0.25 => "16th", 0.125 => "32nd", _ => "note" };
+
+    /// <summary>From real (linear) units to written units: the late note of each pair moves to the half-way point.</summary>
+    private double Swing(double lin)
+    {
+        if (!HasSwing) return lin;
+        double rel = lin - SwingAnchor;
+        double pair = Math.Floor(rel / SwingSpan);
+        double f = rel / SwingSpan - pair;
+        double w = f < SwingRatio ? f / SwingRatio * 0.5 : 0.5 + (f - SwingRatio) / (1 - SwingRatio) * 0.5;
+        return SwingBase + (pair + w) * SwingSpan;
+    }
+
+    /// <summary>From written units back to real (linear) units, e.g. for timing the quantized MIDI.</summary>
+    public double Unswing(double unit)
+    {
+        if (!HasSwing) return unit;
+        double rel = unit - SwingBase;
+        double pair = Math.Floor(rel / SwingSpan);
+        double w = rel / SwingSpan - pair;
+        double f = w < 0.5 ? w * 2 * SwingRatio : SwingRatio + (w - 0.5) * 2 * (1 - SwingRatio);
+        return SwingAnchor + (pair + f) * SwingSpan;
+    }
+
+    /// <summary>
+    /// If the off-beat notes of the grid's pairs (of two or four units) mostly come late, at a
+    /// steady long-short ratio, the same grid written swung. Otherwise this grid.
+    /// </summary>
+    public BeatGrid WithSwing(IReadOnlyList<Onset> onsets)
+    {
+        if (HasSwing || HasTriplets || StraightStep != 1 || onsets.Count == 0) return this;
+        var lin = onsets.Select(o => (u: LinearUnits(o.Seconds), o.Weight)).ToList();
+        double total = onsets.Sum(o => o.Weight);
+        BeatGrid? best = null;
+        foreach (int span in new[] { 2, 4 })
+        {
+            // Swung eighths or sixteenths: a pair is at most a beat, and at least an eighth
+            // (32nd-note "swing" is just a driver rounding its rows to whole frames).
+            if (span > UnitsPerQuarter || span * 2 < UnitsPerQuarter) continue;
+            for (int a = 0; a < span; a++)
+            {
+                // The pair starts where the on-beat notes really fall (the grid's origin can sit a
+                // little off them when the late notes pull it).
+                double sum = 0, sw = 0;
+                foreach (var (u, w) in lin)
+                {
+                    double f = (u - a) / span; f -= Math.Round(f);
+                    if (Math.Abs(f) <= 0.2) { sum += f * w; sw += w; }
+                }
+                double anchor = a + (sw > 0 ? sum / sw * span : 0);
+                // Where the notes fall inside a pair: near the start, half way, or late.
+                double even = 0, early = 0;
+                var late = new List<(double f, double w)>();
+                foreach (var (u, w) in lin)
+                {
+                    double f = (u - anchor) / span; f -= Math.Floor(f);
+                    if (Math.Abs(f - 0.5) <= 0.04) even += w;
+                    else if (f > 0.55 && f < 0.8) late.Add((f, w));
+                    else if (f > 0.2 && f < 0.45) early += w;
+                }
+                double lateW = late.Sum(x => x.w);
+                // Swing has notes on the beat and late, little else: notes a third of the way in
+                // as well mean triplets, and many even ones mean the late notes are something else.
+                if (late.Count < 8 || lateW < MinSwingShare * total || lateW < 2 * even || early > 0.5 * lateW) continue;
+                // The ratio: the weighted median of the late notes.
+                late.Sort((a, b) => a.f.CompareTo(b.f));
+                double acc = 0, ratio = late[^1].f;
+                foreach (var (f, w) in late) { acc += w; if (acc >= lateW / 2) { ratio = f; break; } }
+                var g = With(swingSpan: span, swingRatio: ratio, swingAnchor: anchor, fit: 0);
+                double fit = GridFit(onsets, g);
+                if (best == null || fit > best.Fit) best = g.With(fit: fit);
+            }
+        }
+        if (best == null) return this;
+        // Either it puts notes on the grid that weren't, or the swing is clear enough to hear
+        // even though the straight grid already catches the late notes.
+        bool helps = best.Fit - Fit >= MinTripletGain && best.Fit - Fit >= MinMisfitCut * (1 - Fit);
+        bool audible = best.SwingRatio >= AudibleSwing && best.Fit >= Fit;
+        return helps || audible ? best : this;
+    }
+
+    /// <summary>A long-short ratio from here on (about 7:5) is swing you can hear.</summary>
+    public const double AudibleSwing = 0.58;
+
+    /// <summary>Late off-beat notes must carry at least this share of all onset weight to call a song swung.</summary>
+    public const double MinSwingShare = 0.08;
 
     /// <summary>Length of one unit at a unit index, in seconds.</summary>
     public double UnitSecondsAt(double unit) => HasTempoChanges ? SectionAtUnit(unit).UnitSeconds : UnitSeconds;
@@ -138,25 +243,18 @@ public sealed class BeatGrid
     }
 
     /// <summary>A copy listing other steps worth trying.</summary>
-    public BeatGrid WithAlternatives(IReadOnlyList<(double Frames, double Fit)> alternatives)
-    {
-        var g = With();
-        return new BeatGrid
-        {
-            UnitSeconds = g.UnitSeconds, OriginSeconds = g.OriginSeconds, UnitsPerQuarter = g.UnitsPerQuarter, BeatsPerBar = g.BeatsPerBar,
-            BeatType = g.BeatType, BarPhase = g.BarPhase, Fit = g.Fit, FrameRate = g.FrameRate, Alternatives = alternatives,
-            Sections = g.Sections, StraightStep = g.StraightStep, TripletStep = g.TripletStep, BeatAnchor = g.BeatAnchor, TripletBeats = g.TripletBeats,
-        };
-    }
+    public BeatGrid WithAlternatives(IReadOnlyList<(double Frames, double Fit)> alternatives) => With(alternatives: alternatives);
 
     /// <summary>A copy with other settings (all the rest kept).</summary>
     private BeatGrid With(int? unitsPerQuarter = null, int? beatsPerBar = null, int? beatType = null, int? barPhase = null,
-        double? fit = null, IReadOnlyList<TempoSection>? sections = null) => new()
+        double? fit = null, IReadOnlyList<TempoSection>? sections = null, IReadOnlyList<(double Frames, double Fit)>? alternatives = null,
+        int? swingSpan = null, double? swingRatio = null, double? swingAnchor = null) => new()
     {
         UnitSeconds = UnitSeconds, OriginSeconds = OriginSeconds, UnitsPerQuarter = unitsPerQuarter ?? UnitsPerQuarter,
         BeatsPerBar = beatsPerBar ?? BeatsPerBar, BeatType = beatType ?? BeatType, BarPhase = barPhase ?? BarPhase,
-        Fit = fit ?? Fit, FrameRate = FrameRate, Alternatives = Alternatives, Sections = sections ?? Sections,
+        Fit = fit ?? Fit, FrameRate = FrameRate, Alternatives = alternatives ?? Alternatives, Sections = sections ?? Sections,
         StraightStep = StraightStep, TripletStep = TripletStep, BeatAnchor = BeatAnchor, TripletBeats = TripletBeats,
+        SwingSpan = swingSpan ?? SwingSpan, SwingRatio = swingRatio ?? SwingRatio, SwingAnchor = swingAnchor ?? SwingAnchor,
     };
 
     /// <summary>
@@ -167,7 +265,7 @@ public sealed class BeatGrid
     /// </summary>
     public BeatGrid WithTriplets(IReadOnlyList<Onset> onsets)
     {
-        if (HasTriplets || StraightStep != 1 || onsets.Count == 0) return this;
+        if (HasTriplets || HasSwing || StraightStep != 1 || onsets.Count == 0) return this;
         int upq = UnitsPerQuarter;
         int sq = Math.Max(upq, 4);            // triplets of sixteenths (or finer, on a finer grid)
         int r = 3 * sq;                       // refined units per quarter
@@ -242,7 +340,7 @@ public sealed class BeatGrid
     }
 
     public override string ToString() =>
-        $"{BeatBpm:F1} BPM{(IsCompound ? " (dotted quarter)" : "")}, {Meter}, unit = {StepFrames:F3} frames (1/{StraightUnitsPerQuarter * 4} note){(HasTriplets ? $", triplets in {TripletBeats.Count} beats" : "")}, fit {Fit:P0}";
+        $"{BeatBpm:F1} BPM{(IsCompound ? " (dotted quarter)" : "")}, {Meter}, unit = {StepFrames:F3} frames (1/{StraightUnitsPerQuarter * 4} note){(HasTriplets ? $", triplets in {TripletBeats.Count} beats" : "")}{(HasSwing ? $", swing {SwingNoteName}s {SwingRatio:P0}" : "")}, fit {Fit:P0}";
 
     /// <param name="frameRate">PLAY calls per second (the frame rate of the log).</param>
     /// <param name="unitFrames">Force the unit length in frames instead of detecting it.</param>

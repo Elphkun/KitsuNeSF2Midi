@@ -93,10 +93,14 @@ public static class Quantizer
         public bool Trills { get; init; } = true;
         /// <summary>Write triplets in beats whose notes fall on triplet positions.</summary>
         public bool Triplets { get; init; } = true;
+        /// <summary>Write swung (long-short) pairs as even notes with a "Swing" marking.</summary>
+        public bool Swing { get; init; } = true;
     }
 
     /// <summary>How much better half the step (with triplets) must fit to replace the detected step.</summary>
     public const double HalfStepGain = 0.05;
+    /// <summary>How much worse swing may fit than triplets and still be chosen (it is easier to read).</summary>
+    public const double SwingPreference = 0.01;
 
     public static QSong Quantize(SongNotes song, string title, string composer = "", Options? options = null)
     {
@@ -111,19 +115,30 @@ public static class Quantizer
         grid = grid.SnapTempoChangesToBars();
         // Triplets are per quarter-note beat, so a forced meter must be whole quarters.
         bool quarterMeter = options.BeatsPerBar == null || options.BeatsPerBar.Value * 4 % options.BeatType == 0;
-        if (options.Triplets && quarterMeter)
+        if ((options.Triplets && quarterMeter) || options.Swing)
         {
-            var withTriplets = grid.WithTriplets(onsets);
-            // A step that's really two (straight sixteenths plus triplets between them) can look
-            // like one coarse step with notes off it. If half the step with triplets fits
-            // clearly better, use that.
+            // A step that's really two (straight sixteenths plus triplets or swung notes between
+            // them) can look like one coarse step with notes off it, so half the step is tried
+            // too; it has to fit clearly better.
+            BeatGrid? half = null;
             if (options.UnitFrames == null && options.UnitsPerQuarter == null && !grid.HasTempoChanges && grid.Fit < 0.9
                 && grid.UnitFrames / 2 >= 2.5)
+                half = BeatGrid.Detect(onsets, song.FrameRate, grid.UnitFrames / 2, null, null, options.BarPhase).WithAlternatives(grid.Alternatives);
+
+            BeatGrid Best(Func<BeatGrid, BeatGrid> refine, Func<BeatGrid, bool> took)
             {
-                var half = BeatGrid.Detect(onsets, song.FrameRate, grid.UnitFrames / 2, null, null, options.BarPhase).WithTriplets(onsets);
-                if (half.HasTriplets && half.Fit >= withTriplets.Fit + HalfStepGain) withTriplets = half.WithAlternatives(grid.Alternatives);
+                var g = refine(grid);
+                if (half != null)
+                {
+                    var h = refine(half);
+                    if (took(h) && h.Fit >= g.Fit + HalfStepGain) g = h;
+                }
+                return g;
             }
-            grid = withTriplets;
+            var triplets = options.Triplets && quarterMeter ? Best(g => g.WithTriplets(onsets), g => g.HasTriplets) : grid;
+            var swing = options.Swing ? Best(g => g.WithSwing(onsets), g => g.HasSwing) : grid;
+            // Swing reads more easily than a page of triplets, so it wins unless triplets fit clearly better.
+            grid = swing.HasSwing && swing.Fit >= triplets.Fit - SwingPreference ? swing : triplets;
         }
 
         int offGrid = 0;
@@ -197,7 +212,7 @@ public static class Quantizer
         return result;
     }
 
-    private static List<Onset> CollectOnsets(List<TonalChannel> tonalChannels, List<DrumChannel> drums)
+    public static List<Onset> CollectOnsets(List<TonalChannel> tonalChannels, List<DrumChannel> drums)
     {
         var list = new List<Onset>();
         foreach (var ch in tonalChannels)

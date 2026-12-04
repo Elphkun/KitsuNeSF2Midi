@@ -353,6 +353,31 @@ public class NotationTests
         Assert.False(off.Sheet.Grid.HasTriplets);
     }
 
+    [Fact]
+    public void SwungPairsAreWrittenEvenWithASwingMark()
+    {
+        // 16th pairs played 9 + 5 frames: even 16ths in the score, swung in the quantized MIDI.
+        var onsets = new List<Onset>();
+        for (int pair = 0; pair < 200; pair++)
+        {
+            onsets.Add(new Onset(pair * 14 / Fps, 1.0));
+            onsets.Add(new Onset((pair * 14 + 9) / Fps, 0.5));
+        }
+        var straight = BeatGrid.Detect(onsets, Fps, unitFrames: 7.0);
+        var g = straight.WithSwing(onsets);
+        Assert.True(g.HasSwing);
+        Assert.Equal("16th", g.SwingNoteName);
+        Assert.InRange(g.SwingRatio, 0.62, 0.67);
+        Assert.True(g.Fit > 0.99, $"fit {g.Fit:P0}");
+        foreach (var o in onsets)
+            Assert.Equal(o.Seconds, g.SecondsAt(g.Quantize(o.Seconds)), 2);
+        Assert.Equal((2, 1), MusicXmlWriter.SwingRatio(0.66));
+        Assert.Equal((3, 1), MusicXmlWriter.SwingRatio(0.75));
+        // Even sixteenths are not swing.
+        var even = Enumerable.Range(0, 400).Select(i => new Onset(i * 7 / Fps, 1.0)).ToList();
+        Assert.False(BeatGrid.Detect(even, Fps, unitFrames: 7.0).WithSwing(even).HasSwing);
+    }
+
     private static string FindTestFiles()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

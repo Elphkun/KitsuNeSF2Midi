@@ -11,7 +11,8 @@ public static class QuantizedMidi
         int ticksPerUnit = ticksPerQuarter / g.UnitsPerQuarter;
         int firstUnit = song.Parts.SelectMany(p => p.Notes).Select(n => n.Start).DefaultIfEmpty(0).Min();
         int barZero = g.BarStartAtOrBefore(firstUnit);
-        long Tick(int unit) => (long)(unit - barZero) * ticksPerUnit;
+        // A swung song is written even but played long-short, so its notes go back to where they were played.
+        long Tick(int unit) => (long)Math.Round((g.Unswing(unit) - barZero) * ticksPerUnit);
 
         var tracks = new List<MidiTrack>();
         var conductor = new MidiTrack(song.Title);
