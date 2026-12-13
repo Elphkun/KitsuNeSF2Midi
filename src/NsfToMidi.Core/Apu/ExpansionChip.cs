@@ -331,7 +331,7 @@ public sealed class Sunsoft5BModel : IExpansionChip
 /// <summary>
 /// Namco 163: up to eight wavetable channels sharing 128 bytes of sound RAM. $F800 sets
 /// the RAM address (bit 7 = auto-increment) and $4800 reads/writes it. The number of
-/// channels in use is set by $7F bits 4-6. Untested: no N163 rips were available.
+/// channels in use is set by $7F bits 4-6. Checked against Megami Tensei II (N106 rip).
 /// Reference: https://www.nesdev.org/wiki/Namco_163_audio
 /// </summary>
 public sealed class N163Model : IExpansionChip
@@ -354,7 +354,8 @@ public sealed class N163Model : IExpansionChip
     {
         if (a == 0xF800) { _addr = v & 0x7F; _autoInc = (v & 0x80) != 0; return; }
         _ram[_addr] = v;
-        if (_autoInc) _addr = (_addr + 1) & 0x7F;
+        if (_autoInc && _addr < 0x7F) _addr++; // stops at $7F, doesn't wrap
+        // Reads of $4800 also step the address; NsfMemory logs those as $F800 writes.
     }
 
     public void AdvanceTo(long cycle) { }

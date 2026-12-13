@@ -29,6 +29,9 @@ public sealed class NsfMemory : IBus
     private readonly byte[]? _fdsRam;      // $6000-$FFFF for FDS rips
     private readonly byte[] _exRam = new byte[0x400];
     private byte _mulA, _mulB;
+    private readonly bool _n163;
+    private readonly byte[] _n163Ram = new byte[0x80]; // Namco 163 sound RAM, readable through $4800
+    private int _n163Addr;
 
     /// <summary>The CPU's cycle count, so $4015 can tell whether a DPCM sample is still playing.</summary>
     public Func<long>? Clock { get; set; }
@@ -44,6 +47,7 @@ public sealed class NsfMemory : IBus
         _nsf = nsf;
         _fds = nsf.Chips.HasFlag(ExpansionChips.Fds);
         _mmc5 = nsf.Chips.HasFlag(ExpansionChips.Mmc5);
+        _n163 = nsf.Chips.HasFlag(ExpansionChips.Namco163);
         if (_fds) _fdsRam = new byte[0xA000];
         if (nsf.IsBankswitched)
         {
@@ -86,6 +90,8 @@ public sealed class NsfMemory : IBus
         Array.Clear(_workRam);
         Array.Clear(_apuRegs);
         Array.Clear(_exRam);
+        Array.Clear(_n163Ram);
+        _n163Addr = 0;
         if (_fdsRam != null)
         {
             Array.Clear(_fdsRam);
@@ -118,6 +124,17 @@ public sealed class NsfMemory : IBus
             if (a == 0x5205) return (byte)(_mulA * _mulB);
             if (a == 0x5206) return (byte)((_mulA * _mulB) >> 8);
             if (a >= 0x5C00 && a <= 0x5FF5) return _exRam[a - 0x5C00];
+        }
+        if (_n163 && a >= 0x4800 && a <= 0x4FFF)
+        {
+            // Namco's driver reads $4800 to skip a byte (e.g. LDY $4800 steps over a channel's
+            // phase byte between its frequency bytes). The read moves the auto-increment
+            // address, so report the new address as a $F800 write to keep the log's
+            // replay of sound RAM (N163Model) in step.
+            byte r = _n163Ram[_n163Addr & 0x7F];
+            if (N163Step())
+                SoundWrite?.Invoke(0xF800, (byte)_n163Addr);
+            return r;
         }
         if (a >= 0x8000) return _rom[_bankOffset[(a - 0x8000) >> 12] + (a & 0x0FFF)];
         if (a >= 0x6000) return _workRam[a - 0x6000];
@@ -156,6 +173,22 @@ public sealed class NsfMemory : IBus
             return;
         }
 
+        if (_n163 && a >= 0x4800 && a <= 0x4FFF)
+        {
+            // Namco 163 data port ($4800-$4FFF, all mirrors). Reported as $4800.
+            _n163Ram[_n163Addr & 0x7F] = v;
+            N163Step();
+            SoundWrite?.Invoke(0x4800, v);
+            return;
+        }
+        if (_n163 && a >= 0xF800)
+        {
+            // Namco 163 address port ($F800-$FFFF). Reported as $F800.
+            _n163Addr = v;
+            SoundWrite?.Invoke(0xF800, v);
+            return;
+        }
+
         if (IsExpansionRegister(a)) SoundWrite?.Invoke(a, v);
     }
 
@@ -181,6 +214,15 @@ public sealed class NsfMemory : IBus
         int bytes = _apuRegs[0x13] * 16 + 1;
         int rate = (Pal ? PalDmcRates : NtscDmcRates)[_apuRegs[0x10] & 0x0F];
         _dmcEnd = now + (long)bytes * 8 * rate;
+    }
+
+    /// <summary>Namco 163 auto-increment after a data port access. The address stops at $7F
+    /// rather than wrapping. Returns true if the address moved.</summary>
+    private bool N163Step()
+    {
+        if ((_n163Addr & 0x80) == 0 || (_n163Addr & 0x7F) == 0x7F) return false;
+        _n163Addr++;
+        return true;
     }
 
     private bool IsExpansionRegister(ushort a)

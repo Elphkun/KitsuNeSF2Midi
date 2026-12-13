@@ -29,7 +29,7 @@ Famicom expansion chip in the NSF format:
 | Famicom Disk System | Metroid, Zelda II (Link no Bouken) | 1 wavetable |
 | Konami VRC7 | Lagrange Point | 6 FM voices |
 | Sunsoft 5B | Gimmick! | 3 squares |
-| Namco 163 | (written from the spec, untested) | up to 8 wavetables |
+| Namco 163 | Megami Tensei II (N106) | up to 8 wavetables |
 
 **MIDI as played.** One track per channel, with vibrato and slides as pitch bend and
 envelopes and fades as CC11 expression. Kicks and toms that a game plays as quick pitch
@@ -340,8 +340,8 @@ times help you find them in the `notes` output or the app's piano roll.
 
 - The **Listen** preview and the `wav` command are a rough check that the music is read
   right, not an accurate NES sound emulator (no DPCM samples, envelopes or sweeps).
-- **Namco 163** support is written from the specification and hasn't been tested on a
-  real rip. Sunsoft 5B noise and hardware envelopes, and FDS frequency modulation, are not
+- **Namco 163** is checked on Megami Tensei II (an N106 rip). Its driver reads $4800 to
+  skip bytes, so reads of sound RAM are emulated too. Sunsoft 5B noise and hardware envelopes, and FDS frequency modulation, are not
   modelled.
 - Some songs still need a human: rhythms that mix even and late notes (Maniac Mansion
   song 4 comes out as busy but exact triplets), tempo drifts that are neither a steady step

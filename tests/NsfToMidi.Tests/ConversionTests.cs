@@ -309,6 +309,50 @@ public class ConversionTests
     }
 
     [Fact]
+    public void N163ReadsStepTheAddress()
+    {
+        // Namco's N106 driver writes a channel's frequency as STA $4800 / LDY $4800 / STA $4800:
+        // the read skips the phase byte. Without it the frequency's middle byte lands in the
+        // phase register and the wave length stays 256, so the lead played as a low drone
+        // (Megami Tensei II song 11). Reads must also return what was written.
+        var header = new byte[NsfFile.HeaderSize + 0x10];
+        "NESM\x1A"u8.ToArray().CopyTo(header, 0);
+        header[5] = 1; header[6] = 1; header[7] = 1;
+        header[0x09] = 0x80; header[0x0B] = 0x80; header[0x0D] = 0x80;  // load/init/play $8000
+        header[0x6E] = 0x1A; header[0x6F] = 0x41;
+        header[0x7B] = (byte)ExpansionChips.Namco163;
+        var mem = new NsfMemory(NsfFile.Parse(header));
+        var model = new N163Model(NsfPlayer.NtscCpuClock);
+        mem.SoundWrite += (a, v) => model.Write(a, v, 0);
+        mem.Write(0xF800, 0x80 | 0x7F); mem.Write(0x4800, 0x00);         // one channel, volume 0 for now
+        mem.Write(0xF800, 0x80 | 0x7C); mem.Write(0x4800, 0xF0);         // wave length 16
+        mem.Write(0xF800, 0x80 | 0x78);
+        mem.Write(0x4800, 0x34);                                          // freq low
+        Assert.Equal(0, mem.Read(0x4800));                                // skip phase low
+        mem.Write(0x4800, 0x12);                                          // freq middle
+        mem.Write(0xF800, 0x80 | 0x7C);
+        Assert.Equal(0xF0, mem.Read(0x4800));                             // reads return the RAM
+        mem.Write(0xF800, 0x7F); mem.Write(0x4800, 0x0F);                 // volume 15
+        var s = model.Take(0);
+        Assert.True(s.Audible);
+        double hz = 0x1234 * NsfPlayer.NtscCpuClock / (15.0 * 65536 * 1 * 16);
+        Assert.Equal(hz, ExpansionChip.Hz(s), 0);
+    }
+
+    [Fact]
+    public void MegamiTenseiLeadIsHigh()
+    {
+        // Megami Tensei II song 11: the lead whistle (N163 waves 3 and 4) enters on C#5.
+        string path = TestFiles.Find("Megami_Tensei_2_N106.nsf");
+        if (!File.Exists(path)) return;
+        var log = new NsfPlayer(NsfFile.Load(path)).Run(10, 60 * 40);
+        var song = new MidiConverter().ExtractNotes(log);
+        var lead = song.Tonal.Single(t => t.Name == "N163 Wave 3").Notes;
+        Assert.True(lead.Count > 30);
+        Assert.Equal(73, lead[0].Key);
+    }
+
+    [Fact]
     public void FdsChannelDecodes()
     {
         var f = new FdsModel(NsfPlayer.NtscCpuClock);
